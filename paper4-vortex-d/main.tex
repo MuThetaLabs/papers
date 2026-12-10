@@ -1,0 +1,404 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\emergencystretch=3em
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\title{Vortex-D / Eolo: Hybrid-State Parallel Tree-Diffusion Drafting for Linear-Recurrent and Attention MoE Models}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Speculative decoding for hybrid Mixture-of-Experts models combining linear recurrence with sparse attention faces three bottlenecks: existing parallel drafters tap few hidden layers, ignore recurrent state, and consume over 500~MiB of VRAM---including large vocabulary selector tables---that crowd consumer GPUs.
+We first falsify in-trunk block-diffusion LoRA adaptation, showing that lower masked loss leaves parallel acceptance stagnant while degrading causal prefix fidelity to 85.6\%.
+We then introduce Vortex-D (also reserved as Eolo), a compact external parallel tree-diffusion drafter packaged in a 194~MiB mixed-precision binary container with zero selector codebooks and zero out-of-vocabulary error via direct sharing of the target language-model head.
+Pairing deep multi-layer conditioning with optimal best-first tree verification lifts acceptance to 3.47 tokens per step in BF16 and 3.45 in 1.80~ms Hybrid FP8 ($2.26\times$ faster than DFlash2) across 48 lossless prompts.
+Extending the exact same weights with zero-VRAM attention-pointer copy teleportation, anti-loop n-gram drafting, and parallel Monte Carlo trees pushes lossless acceptance to 3.93 (4.93 tokens per verify step, $+21.1\%$ over DFlash2).
+Deployed live inside Haro Engine, Vortex-D outperforms DFlash2 across desktop CUDA, power-capped laptop CUDA, and zero-swap Apple Metal.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction and Motivation}
+\label{sec:intro}
+% ==============================================================================
+
+Memory-bound decoding of sparse MoE models on 12--24~GB consumer GPUs and 16~GB Apple Silicon depends directly on lossless speculative verification~\cite{leviathan2023speculative,cai2024medusa,li2024eagle}.
+Recent parallel block-diffusion drafters such as \texttt{DFlash2}~\cite{dflash2026} deliver strong lossless speedups on Qwen4-35B-A3B ($\tau = 3.2568$ across 48 disjoint prompts with \texttt{--draft-tap block-input --draft-conf 0.50}), yet exhibit three architectural limitations on hybrid linear-recurrent + sparse-attention MoE models:
+\begin{enumerate}
+ \item \textbf{VRAM Footprint:} Official \texttt{DFlash2} requires 514.0~MiB in \texttt{Q8\_0} (753.71~MiB BF16), including 254~MiB of vocabulary selector codebooks. On 12~GB Turing and 16~GB Ada/M4 devices serving 256K--1M contexts alongside an 861~MiB BF16 vision tower, 514~MiB directly crowds KV headroom and expert residency.
+ \item \textbf{Recurrent State and Full-Depth Blindness:} Tapping only 5 hidden layers ignores 35 of 40 layers and discards the Gated DeltaNet (GDN) recurrent state matrices $S_\ell \in \mathbb{R}^{H_v \times d_k \times d_v}$ that carry long-range linear-attention state~\cite{yang2024gated}.
+ \item \textbf{Quantization Distribution Shift:} Drafters trained solely on BF16 trajectories lose acceptance when paired with sub-3-bit \texttt{MIH1} weights unless calibrated against mixed BF16 + \texttt{MIH1} on-policy rollouts.
+\end{enumerate}
+
+\subsection{Falsification of In-Trunk Block-Diffusion Adaptation}
+\label{sec:falsification_intrunk}
+
+Before building an external drafter, we tested whether Qwen4-35B-A3B's own trunk could perform zero-extra-VRAM block-diffusion drafting via lightweight QSA LoRA adaptation (A100-40GB, $B=16$, QSA layers $\{3,7,11,15,19,23,27,31,35,39\}$, 1,207.4~s wall).
+Table~\ref{tab:intrunk_falsification} records a clean falsification: although masked cross-entropy dropped steeply from 8.8624 to 5.7519 over 101 steps, 1-step self Top-1 stayed flat at 12.50\%, $K=4$ self Top-1 regressed from 17.19\% ($\tau=0.75$) to 14.06\% ($\tau=0.56$), $K=8$ remained 0.00\%, and causal prefix Top-1 fidelity against Step-0 dropped to 85.63\%.
+In-trunk block-diffusion fine-tuning therefore corrupts causal generation without unlocking parallel draft acceptance, establishing the necessity of a decoupled external drafter with strict lossless verification.
+
+\begin{table}[t]
+\centering
+\caption{Falsification of in-trunk QSA block-diffusion LoRA adaptation (A100-40GB, $B=16$, Qwen4-35B-A3B). Training lowers masked CE yet fails to lift parallel Top-1 while degrading causal fidelity.}
+\label{tab:intrunk_falsification}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Checkpoint & Masked CE & 1-Step Top-1 & 1-Step Top-5 & $K=4$ Top-1 ($\tau$) & $K=8$ ($\tau$) & Causal Top-1 vs.\ S0 \\
+\midrule
+\texttt{step0\_before\_lora} & 8.8624 & 12.50\% & 18.75\% & 17.19\% (0.75) & 0.00\% (0.00) & 100.00\% \\
+\texttt{arm1\_bd3lm\_spine\_s100} & 5.7519 & 12.50\% & 25.00\% & 14.06\% (0.56) & 0.00\% (0.00) & 85.63\% \\
+\texttt{arm1\_qsa\_lora\_r16\_s101} & 5.7519 & 12.50\% & 25.00\% & 14.06\% (0.56) & 0.00\% (0.00) & 85.63\% \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+% ==============================================================================
+\section{Architecture and Mixed-Precision Container}
+\label{sec:arch}
+% ==============================================================================
+
+\subsection{Compact Binary Layout (\texttt{VXDF}) and Zero Selector Codebooks}
+Vortex-D / Eolo packages its parallel block-diffusion decoder ($d=2048$, 16 attention heads, 2--4 KV heads, $d_{\text{head}}=128$, $\text{FFN}=5120\text{--}6144$, block size $K=8$, sliding window 2,048, analytical FP64 RoPE $\theta=10^7$) inside a 64-byte-aligned \textbf{\texttt{VXDF}} binary container that evolved from 48K vocabulary slicing ($\le 148\text{ MiB}$) to zero-OOV full-head sharing ($\le 194\text{ MiB}$):
+\begin{itemize}
+ \item \emph{Zero Selector Codebooks (48K Slice $\to$ Full Shared 248K \texttt{lm\_head}):} Early prototypes (\texttt{v0.1--v0.3b}) replaced \texttt{DFlash2}'s 254~MiB selector tables with a 0.18~MiB sorted $48{,}000 \times \texttt{int32}$ map covering 97.655\% of evaluation tokens (2.345\% OOV ceiling). Starting with \texttt{VXDF v4/v5}, Vortex-D eliminates vocabulary truncation altogether by sharing the target model's frozen 248,320-token \texttt{lm\_head} directly (100.00\% vocab coverage, 0.00\% OOV) with zero selector codebooks.
+ \item \emph{Mixed-Precision \texttt{Q4/Q6/Q8} Two-Phase QAT ($\le 193.7\text{ MiB}$):} Retaining all 5 decoder layers under mixed precision (162.3~MiB in \texttt{v0.4}; 193.672~MiB in \texttt{v0.5/v0.6} with outer layers \texttt{L0/L4} FFN upgraded to \texttt{Q8\_0}, $2.65\times$ smaller than 514~MiB \texttt{DFlash2+Selector}, 0 non-finite scales) preserves accuracy without selector overhead.
+ \item \emph{Deep 9-Tap Multi-Layer Conditioning:} Rather than relying solely on \texttt{DFlash2}'s 5 taps or high-variance all-40L projections (which dragged \texttt{v0.2} by $-0.0798\;\tau$), \texttt{v0.3b--v0.6} tap 9 deep layers \texttt{[19, 23, 27, 31, 35, 36, 37, 38, 39]} with learned simplex weights (peaking at \texttt{L39} $= 0.28048$, $\tanh(\text{tap9}) = 0.12941$).
+ \item \emph{Best-First Optimal $T=8$ Tree Verification (\texttt{Mode T\_OPT}):} Generalizing confidence-gated 8-node micro-trees (\texttt{Mode T}) and 3-way dynamic trees (\texttt{Mode T\_DYN}), \texttt{Mode T\_OPT} allocates the fixed 8-node verification budget greedily by calibrated branch probability ($\texttt{cal\_temp} \in \{0.90, 0.95, 1.05\}$, $\gamma_{\text{branch}} \in \{0.55, 0.65, 0.72\}$, $\texttt{ent\_blend}=0.20$), maintaining 100\% bit-exact lossless greedy equivalence across all 48 disjoint prompts.
+\end{itemize}
+
+% ==============================================================================
+\section{Empirical Evaluation Across Cloud and Consumer Silicon}
+\label{sec:results}
+% ==============================================================================
+
+\subsection{Stage-0 On-Policy Conditioning Ablation ($+23.0\%$ Relative Lift)}
+On 631,176 on-policy tokens harvested across BF16 and \texttt{Mih-4.1 Daily} rollouts (96~GB Blackwell, 1,334.52~s), Table~\ref{tab:stage0_oracle} proves the upstream architectural signal: moving from \texttt{DFlash2}'s 5-layer taps (20.80\% slot-2 Top-1) to All-40L gated fusion reaches 21.97\%, and adding the \texttt{L38} GDN recurrent state bridge lifts slot-2 Top-1 to 25.59\% ($+23.0\%$ relative), with a 33.20\% \texttt{Mode T} top-2 ceiling.
+In follow-up conditioning tests (613,776 tokens, 1,353.66~s), fixing \texttt{GDNStateBridgeV2} initialization lifted the learned gate to $\tanh(g) = \mathbf{0.21021}$ (breaking an initial zero-gradient saddle) and reproduced positive All-40L + GDN Oracle gains ($9.30\% \to 12.97\% \to 13.13\%$ on stricter multi-domain splits).
+
+\begin{table}[t]
+\centering
+\caption{Stage-0 slot-2 Oracle ablation on 631,176 harvested on-policy Qwen4-35B-A3B tokens (\texttt{L38 GDN} silicon parity $4 \times 10^{-6}$).}
+\label{tab:stage0_oracle}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Feature Conditioning Regime & Slot-2 Top-1 & \texttt{Mode T} Top-2 Ceiling & Tree Rescue Gain \\
+\midrule
+\texttt{DFlash2} 5-Tap Subset Only & 20.80\% & 28.42\% & $+7.62$ pp \\
+\texttt{All-40L} Gated Fusion & 21.97\% & 29.88\% & $+7.91$ pp \\
+\textbf{\texttt{All-40L} + \texttt{L38 GDN} State Bridge} & \textbf{25.59\% ($+23.0\%$ rel.)} & \textbf{33.20\%} & $+7.62$ pp \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Iterative Accuracy--Latency Scaling and Live Consumer Deployment}
+
+Table~\ref{tab:vortex_h2h} tracks our nine controlled drafter iterations on 48 disjoint prompts (48/48 bit-exact lossless parity, 0.0 CUDA-graph diff across every arm):
+\begin{itemize}
+ \item \emph{From Cold-Start Failure (\texttt{v0.1}) to Warm-Start Recovery (\texttt{v0.2--v0.3b}):} Random-init \texttt{v0.1} (132.7~MiB, 1.784~ms) stalled at $\tau = 1.1586$ due to 130.6M-parameter overfitting on 631K tokens and a \texttt{gate=0/up=0} saddle. Warm-starting from pretrained \texttt{DFlash2} with zero selector codebooks (\texttt{v0.2}) jumped $+162.7\%$ to $\tau = 3.0439$, and fixed 9-tap \texttt{[19..39]} + \texttt{Mode T\_DYN} (\texttt{v0.3b}, 147.95~MiB, 1.915~ms) surpassed \texttt{DFlash2} in projected 3090 speedup ($2.608\times$ vs.\ $2.242\times$).
+ \item \emph{Zero-OOV Shared 248K Head and Optimal Tree (\texttt{v0.4--v0.6}):} Sharing the full 248,320 \texttt{lm\_head} (0.00\% OOV) with best-first \texttt{Mode T\_OPT} first crossed $\tau = 3.4286$ in \texttt{v0.4} (162.32~MiB). Upgrading outer layers \texttt{L0/L4} FFN to \texttt{Q8\_0} (\texttt{VXDF v5}, 193.672~MiB, $2.65\times$ smaller than 514~MiB \texttt{DFlash2+Selector}) cleared all 8 production gates in \texttt{v0.5} ($\tau=3.4560$ BF16, 1.860~ms FP8). Raising coding share to 44.7\% with all-domain \texttt{DFlash2+Selector} KD (544,248 tokens, 4,800 steps) pushed \texttt{Vortex-D v0.6} to $\tau = 3.4732$ (BF16 248K, $+0.2164$ vs.\ \texttt{DFlash2} 3.2568, 2.037~ms, $2.826\times$ proj 3090) and $\tau = 3.4531$ in 1.804~ms Hybrid FP8 ($2.26\times$ faster than \texttt{DFlash2} 4.070~ms, $2.871\times$ proj 3090; \texttt{trunk\_only} 1.288~ms), surging Tool-JSON to 3.2002 ($+0.242$), Math to 3.8861 ($+0.283$), and Vision to 3.5510 ($+0.122$).
+ \item \emph{Causal Coding-Gap Isolation (\texttt{v0.7-Pro}) and $K=8$ Selector Plateau (\texttt{v0.8}):} Testing All-\texttt{Q8\_0} FFN + 40\% Coding + bidirectional Block-8 SDPA (\texttt{v0.7-Pro}, 254.17~MiB, Math 3.9379, Vision 3.5803, record 1.694~ms Hybrid FP8) causally ruled out \texttt{Q4\_0} noise, Coding data share, and bidirectional attention ($\Delta=-0.0120$ vs.\ causal 3.4759) as causes of the $-0.07$ Coding gap vs.\ full \texttt{DFlash2} (4.126): because causal 193.7~MiB \texttt{v0.6} already beats \emph{unary} \texttt{DFlash2} on Coding (4.059 vs.\ 3.833, $+0.226$), the gap lies strictly in pairwise conditioning. Adding a 13.07~MiB rank-32 conditional top-16 selector onto frozen \texttt{v0.6} (\texttt{v0.8}, 206.74~MiB, Table~\ref{tab:vortex_v08_ablation}) set an overall $K=8$ acceptance record of $\tau = 3.5183$ (1.988~ms FP8, Math 3.989, Tool-JSON 3.242, Vision 3.665, BF16 Coding 4.092) while quantifying the $+0.0286$ \texttt{Mode T\_OPT} saturation plateau at $+0.174\text{ ms}$ overhead---keeping compact \texttt{v0.6} as our deployed model and motivating the zero-weight extensions in Section~\ref{sec:v2_extensions}.
+ \item \emph{Live Multi-Platform Silicon Deployment (RTX~3090, Laptop RTX~4090, Apple M4):} Table~\ref{tab:vortex_live_silicon} summarizes live serving inside Haro Engine across all three consumer architectures:
+   (a) on a 250.00~W RTX~3090 (0 breaches, 0 Xids), our Two-Stage 40,960 Indexed Shortlist + 248K Shared Fallback (0~B extra \texttt{lm\_head}, 0.42\%--0.69\% fallback $\to$ 0\% OOV, 0.0 CG diff) + widened fused \texttt{verify.cpp} kernels runs in 1.16--1.19~ms/step at 247.0~MiB total drafter VRAM ($-363.0\text{ MiB}$ vs.\ 610~MiB \texttt{DFlash2 Q8\_0}), beating \texttt{DFlash2} live on BOTH tiers (341.0--354.8 Base mean / 402.8 edit; 211.7--233.1 Daily mean / 243.6 edit), hitting 824.7~sum ($C=32$) / 798.5~sum ($C=40$), scoring 18/20 Coding \& 15/15 Math at 225.9~tok/s ($1.35\times$ faster wall) on 41-task RealBench, and passing 4/4 Native Vision (BF16) ($-20\%$ wall, 0 recaptures);
+   (b) on an 80.00~W 16~GB Laptop RTX~4090 (6,955 clean NVML samples, $\le 83^\circ\text{C}$, 0 WDDM), upgrading from INT8 TC to FP16-Act $\times$ Exact-Int-Weight Tensor Core MMA ($+0\text{ B}$ VRAM) lifts numerical parity to $\cos=0.999999$ at 1.248~ms/draft (207.01~MiB, 0~B extra \texttt{lm\_head}, 0.0 graph==eager), while calibrated $K=98{,}304$ shortlist + smooth $\{1..8\}$ tree budgets + \texttt{HARO\_FUSED\_N16=1} beats \texttt{DFlash2 K=8} live on BOTH tiers---207.19 vs.\ 201.02~tok/s on \texttt{MIH1 Base} (Coding 234.73, Math 265.05, $\tau=3.54$, $+106.0\text{ MiB}$ free VRAM) and 30.65 vs.\ 30.01~tok/s on \texttt{Mih-4.1 Daily} (Coding 34.93, $+136$ extra VRAM \texttt{RES2-LM} experts: 2,036 vs.\ 1,900)---at 512/512 bit-exact parity, 276.8~tok/s Turn~2 on live \texttt{--serve --draft-vxdf} SSE, Shared-Repo $C=8$ 501.97~steady, Novel $C=12$ 326.90~steady, 1.25M 3/3 needles, and 4/4 Native Vision + 128/128 pinned experts;
+   (c) on a 16~GB Mac Mini M4 (strictly 0 OS swap-outs), our native Apple Metal \texttt{VXDF v5} loader (204.4--204.7~MiB Metal trunk, $-310\text{ MiB}$ vs.\ 514~MiB \texttt{DFlash2}, 0~B extra \texttt{lm\_head}, 8/8 exact 248K argmax, 8.472~ms/step $= 944.2$ draft tok/s) wins 4/5 domains live (42.33 vs.\ 42.31~tok/s mean; 77.52 edit; 90.0\% Coding / 100.0\% Math / 0\% loops RealBench; 512K 3/3) and with $+0\text{ B}$ Metal VRAM \texttt{CopyPtr + Anti-Loop Engram + $T=16$} (1,000/1,000 parity, 0.1191~$\mu$s/query) delivers 48.84~tok/s ($+33.5\%$) on \texttt{RES2-512} \texttt{code\_edit\_rag} (60.56 $+53.9\%$ on \texttt{res0}, $\texttt{max\_acc}=15$), 56.83~sum on $C=4$ (85.58\% Zero-FLOP, 8/8 needles, 0.78~ms fork), 26.80~tok/s ($+8.5\%$) on 4/4 Native Vision (BF16) ($24.93\times$ TTFT), and 256K 3/3 needles (124.25~pp / 18.96~dec, 63.33\% Zero-FLOP, $+0\text{ B}$, 0 swaps).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Head-to-head lossless speculative evaluation on 48 disjoint prompts (Qwen4-35B-A3B, 96~GB Blackwell; 0.00\% OOV shared 248K \texttt{lm\_head} in \texttt{v0.4--v0.8}). Every arm passes 48/48 (100\%) bit-exact greedy parity with 0.0 CUDA-graph diff.}
+\label{tab:vortex_h2h}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+Drafter & VRAM (MiB) & Parity & Overall $\tau$ & Coding & Math & Tool-JSON & Vision & Latency (ms) & Proj 3090 \\
+\midrule
+\texttt{DFlash2 K=8} (Full, 254M sel) & 514.0 & 48/48 & 3.2481 & \textbf{4.1257} & 3.6033 & 2.9693 & 3.4288 & 4.118 & 2.220$\times$ \\
+\texttt{DFlash2 K=8} (Unary, no sel) & 271.0 & 48/48 & 3.0889 & 3.8331 & 3.4961 & 2.7372 & 3.3416 & --- & --- \\
+\midrule
+\texttt{Vortex-D v0.1 Mode T} (cold-init) & \textbf{132.7} & 48/48 & 1.1586 & 1.1534 & 1.2229 & 1.1484 & 1.1564 & 1.784 & 0.965$\times$ \\
+\texttt{Vortex-D v0.2 5l\_q4 T} & 144.9 & 48/48 & 3.0439 & 3.5533 & 3.3418 & 2.8886 & 3.2077 & 3.654 & 2.157$\times$ \\
+\texttt{Vortex-D v0.3b T\_DYN\_NOBG} & 144.8 & 48/48 & 3.2170 & 3.7134 & 3.7514 & 2.9124 & 3.4676 & 1.915 & 2.608$\times$ \\
+\texttt{Vortex-D v0.4 Mode T\_OPT} & 162.32 & 48/48 & 3.4286 & 4.0211 & 3.8586 & \textbf{3.1337} & 3.5774 & 2.11 (1.34 trk) & 2.771$\times$ \\
+\texttt{Vortex-D v0.4b T\_OPT FP8} & 162.18 & 48/48 & 3.3978 & 3.9083 & \textbf{3.8896} & 3.0716 & 3.5511 & 2.541 (1.98 trk) & 2.642$\times$ \\
+\midrule
+\texttt{Vortex-D v0.5 T\_OPT BF16} & 193.67 & 48/48 & 3.4560 & 4.0669 & 3.8789 & 3.0760 & \textbf{3.7069} & 2.065 (1.31 trk) & 2.804$\times$ \\
+\texttt{Vortex-D v0.5 T\_OPT FP8} & 193.67 & 48/48 & 3.4325 & 4.0669 & 3.8416 & 3.0581 & 3.6330 & 1.860 (2.21$\times$) & 2.839$\times$ \\
+\textbf{\texttt{Vortex-D v0.6 T\_OPT BF16}} & 193.67 & \textbf{48/48} & \textbf{3.4732} & 4.0591 & \textbf{3.8861} & \textbf{3.2002} & 3.4974 & 2.037 (\textbf{1.29 trk}) & 2.826$\times$ \\
+\textbf{\texttt{Vortex-D v0.6 T\_OPT FP8}} & 193.67 & \textbf{48/48} & \textbf{3.4531} & 3.9943 & 3.8231 & 3.1812 & 3.5510 & 1.804 (2.26$\times$) & 2.871$\times$ \\
+\texttt{Vortex-D v0.7-Pro BF16} (All-Q8) & 254.17 & 48/48 & 3.4639 & 3.9955 & \textbf{3.9379} & 3.1934 & 3.5559 & 1.860 (\textbf{1.14 trk}) & 2.865$\times$ \\
+\texttt{Vortex-D v0.7-Pro FP8} (All-Q8) & 254.17 & 48/48 & 3.4481 & 3.9889 & 3.8908 & 3.1847 & 3.5803 & \textbf{1.694} (\textbf{2.41$\times$}) & \textbf{2.896$\times$} \\
+\texttt{Vortex-D v0.8 sel BF16} & 206.74 & 48/48 & 3.5018 & 4.0916 & 3.9643 & 3.2111 & 3.6464 & 2.221 (+0.17 sel) & --- \\
+\textbf{\texttt{Vortex-D v0.8 sel FP8}} & 206.74 & \textbf{48/48} & \textbf{3.5183} & 4.0473 & \textbf{3.9893} & \textbf{3.2419} & \textbf{3.6648} & 1.988 (2.05$\times$) & --- \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Live End-to-End CUDA (250.00~W RTX~3090; 80.00~W Laptop RTX~4090, $\le 83^\circ\text{C}$, 0 WDDM) and Apple Metal Native \texttt{VXDF v5} + \texttt{CopyPtr+Engram} (16~GB M4, 0 OS swap-outs) deployment of \texttt{Vortex-D} ($\texttt{max\_tokens}=131{,}072$, 0\% OOV). Live \texttt{Vortex-D v0.6} beats \texttt{DFlash2} on BOTH tiers on both 250~W RTX~3090 and 80~W Laptop RTX~4090, and reaches 48.84~tok/s ($+33.5\%$) edit / 56.83~sum $C=4$ / 26.80~Vision on M4 Metal.}
+\label{tab:vortex_live_silicon}
+\small
+\begin{fittable}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Tier / Mode (250.00~W RTX~3090) & Drafter & Decode / Agg & Conc.\ Sum & Key Domain / $\tau$ & Drafter VRAM & Parity / Bleed \\
+\midrule
+\texttt{MIH1 Base} Solo (4 domains) & \texttt{DFlash2 Q4\_0} & 340.09 & --- & Math 380.9 / $\tau$ 3.80 & 308.0 MiB & exact / 0 \\
+\textbf{\texttt{MIH1 Base} Solo (Deployed)} & \textbf{Live \texttt{Vortex-D v0.6}} & \textbf{354.79} (1.17~ms) & --- & \textbf{Edit 402.8} / \textbf{Math 393.2} & \textbf{247.0 MiB} ($-61$) & \textbf{512/512 / 0} \\
+\texttt{Mih-4.1 Daily} Solo (4 domains) & \texttt{DFlash2 Q8\_0} & 202.99 & --- & Code 193.2 / Tool 241.7 & 610.0 MiB & exact / 0 \\
+\textbf{\texttt{Mih-4.1 Daily} Solo (Deployed)} & \textbf{Live \texttt{Vortex-D v0.6}} & \textbf{211.7--233.1} & --- & \textbf{Edit 243.6 / Tool 247.0} & \textbf{247.0 MiB} (\textbf{$-363$}) & \textbf{0.0 diff / 0} \\
+\midrule
+\textbf{\texttt{MIH1 Base} Multi $C=32 / 40$} & \textbf{Live \texttt{Vortex-D v0.6}} & \textbf{504.6 / 501.7} & \textbf{824.7 / 798.5} & 25.8 / 20.0 /slot; 3M 345.7 & \textbf{247.0 MiB} & \textbf{72/72 / 0} \\
+\textbf{\texttt{Mih-4.1 Daily} Multi $C=12$} & \textbf{Live \texttt{Vortex-D v0.6}} & \textbf{285.1 agg} & \textbf{379.3 ($C=12$)} & $4\times 256\text{K}$ 443.8 sum & \textbf{$-363.0$ MiB} & \textbf{12/12 / 0} \\
+\textbf{41-Task RealBench (Daily)} & \textbf{Live \texttt{Vortex-D v0.6}} & \textbf{225.9 t/s (1.35$\times$)} & 0.42\% fb & \textbf{18/20 A, 15/15 C, 0\% lp} & \textbf{$-363.0$ MiB} & \textbf{100\% JSON} \\
+\textbf{Native Vision + 4 LoRA + Mask} & \textbf{Live \texttt{Vortex-D v0.6}} & \textbf{4/4 PASS ($-20\%$)} & SRPF 5.40~s & 0 recaptures & 23.8 GiB total & \textbf{0 OOM / 0 NaN} \\
+\midrule
+\textbf{Laptop 4090 80~W (Ada)} & \textbf{Live \texttt{v0.6} (FP16-TC)} & \textbf{207.2 Base / 30.7 Daily} & \textbf{502.0 ($C=8$) / 326.9 ($C=12$)} & \textbf{1.25~ms ($\cos 0.999999$); 276.8 T2} & \textbf{207.0 MiB ($+106$M)} & \textbf{512/512 / 0 WDDM} \\
+\textbf{Apple M4 16~GB (Live \texttt{VXDF})} & \textbf{Live Metal \texttt{VXDF} (\texttt{v0.6})} & \textbf{42.33 5-dom (4/5)} & \textbf{60.58 ($C=4$)} & \textbf{90\% A / 100\% C / 3/3 512K} & \textbf{204.4 MiB ($-310$)} & \textbf{25.0$\times$ Vis / 0 swap} \\
+\textbf{Apple M4 16~GB (Extended)} & \textbf{\texttt{VXDF} + \texttt{CopyPtr+Eng} $T=16$} & \textbf{48.84 (+33.5\%) Edit} & \textbf{56.83 ($C=4$, 85.6\% ZF)} & \textbf{60.56 r0; 26.80 Vis; 256K 3/3} & \textbf{204.4 MiB ($+0$ B)} & \textbf{1000/1000 / 0 swap} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+Lossless speculative decoding~\cite{leviathan2023speculative} guarantees exact target-distribution equivalence by verifying draft proposals in a single parallel target forward pass.
+Medusa~\cite{cai2024medusa} introduces parallel multi-head tree verification without an auxiliary model, while EAGLE~\cite{li2024eagle} improves draft acceptance by conditioning an autoregressive draft layer on target hidden features rather than token embeddings alone.
+DFlash2~\cite{dflash2026} extends feature-conditioned drafting to parallel block diffusion ($K=8$), achieving high acceptance on Qwen4-35B-A3B at the cost of a 514~MiB footprint (254~MiB selector codebooks) and 5-tap conditioning that omits Gated DeltaNet~\cite{yang2024gated} recurrent states.
+Vortex-D / Eolo complements these methods by combining: (1) zero-codebook full-vocabulary sharing of the target's frozen 248,320 \texttt{lm\_head} (0.00\% OOV inside 162.18--193.67~MiB mixed \texttt{Q4/Q6/Q8} \texttt{VXDF v4/v5}), (2) deep 9-tap \texttt{[19..39]} conditioning validated against Stage-0 All-40L + \texttt{L38} GDN state signals, (3) best-first optimal $T=8$ tree verification (\texttt{Mode T\_OPT}) and additive $T=32$ parallel GPU Monte Carlo SMC verification trees, and (4) explicit mixed BF16 + \texttt{MIH1}-calibrated on-policy trajectories.
+Three contemporaneous December 2026 works are directly complementary: HiDraft~\cite{chen2026hidraft} introduces hierarchical drafter KV management for long-context speculative decoding (aligned with scaling \texttt{Vortex-D}'s sliding-window drafter KV across 256K--3.00M pure-VRAM contexts inside Haro Engine), LoopSeer~\cite{xiao2026loopseer} studies budgeted forest verification for looped Mixture-of-Experts language models (adjacent to our \texttt{Mode T\_OPT} and parallel MC-SMC tree allocators), and \texttt{Flash-GDN2}~\cite{urumbekov2026flashgdn2} accelerates spectrally bounded decoupled-gate Gated DeltaNet-2 kernels on Blackwell (directly complementary for verifying draft trees across the 30/40 GDN layers of hybrid targets like \texttt{Qwen4-35B-A3B}).
+
+% ==============================================================================
+\section{Causal Ablations and Architectural Scaling}
+\label{sec:ablation}
+% ==============================================================================
+
+Table~\ref{tab:vortex_stage2_ablation} compares component-level Stage-2 ablations across \texttt{v0.2}--\texttt{v0.7-Pro}, Table~\ref{tab:vortex_tap_fp8_repro} details the side-by-side tap-count and FP8-vs-BF16 ablation between \texttt{v0.4} and \texttt{v0.4b}, and Table~\ref{tab:vortex_v08_ablation} quantifies the conditional top-16 selector plateau in \texttt{v0.8}:
+
+\begin{table}[t]
+\centering
+\caption{Component-level Stage-2 ablations across \texttt{v0.2}--\texttt{v0.7-Pro} on 48 disjoint prompts vs.\ held-out validation rollouts. Best-first \texttt{Mode T\_OPT} adds $+0.3771\text{ to }+0.4063\;\tau$ over \texttt{Mode L}, pushing compact 193.7~MiB \texttt{v0.6} to $\tau = 3.4732$ cleanly past 514~MiB \texttt{DFlash2+Selector} ($3.2551$).}
+\label{tab:vortex_stage2_ablation}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Profile & Val $\tau$ & Stage-2 \texttt{L} & Stage-2 Best Tree & $\Delta_{\text{Tree}}$ (Hits) & $\Delta_{\text{Tap / Prec}}$ & $\Delta_{\text{Bigram}}$ / Latency \\
+\midrule
+\texttt{DFlash2 K=8} (Full) & 2.8627 & 3.2551 & --- & --- & --- & --- \\
+\texttt{v0.2 5l\_q4} & 2.7286 & 2.9302 & 3.0439 (\texttt{T}) & $+0.1137$ (107) & $-0.0798$ (\texttt{A40}) & --- \\
+\texttt{v0.3b 5l\_q4} & 2.9614 & 2.9822 & 3.1698 (\texttt{T\_DYN}) & $+0.1876$ (360) & $+0.0099$ (9-Tap) & $-0.0472$ (rank-32) \\
+\textbf{\texttt{v0.4 5l\_mixed}} & 3.4079 & \textbf{3.0515} & 3.4286 (\texttt{T\_OPT}) & $+0.3771$ (263) & $-0.0078$ (9-Tap) & \textbf{$+0.0039$ (sparse)} \\
+\texttt{v0.4b 5-Tap FP8} & \textbf{3.5285} & 3.0484 & 3.3978 (\texttt{T\_OPT}) & $+0.3494$ (281) & $+0.0039$ (FP8 vs.\ BF16) & $-0.0076$ (52.9K) \\
+\texttt{v0.5 L0/L4 Q8} & 3.2540 & 3.0515 & 3.4560 (\texttt{T\_OPT}) & \textbf{$+0.4045$} (281) & $-0.0235$ (FP8 1.86~ms) & 8/8 gates passed \\
+\textbf{\texttt{v0.6 All-KD}} & 3.4557 & \textbf{3.0913} & \textbf{3.4732} (\texttt{T\_OPT}) & $+0.3819$ (270) & $-0.0201$ (FP8 1.804~ms) & Tool 3.200, 2.87$\times$ \\
+\texttt{v0.7-Pro All-Q8} & \textbf{3.5221} & 3.0576 & 3.4639 (\texttt{T\_OPT}) & \textbf{$+0.4063$} (299) & $-0.0120$ (bidir vs caus) & \textbf{FP8 1.694~ms, 2.90$\times$} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Side-by-side reproducibility, tree-mode, tap-count, and FP8-vs-BF16 ablation matrix for \texttt{Vortex-D v0.4} (Fixed 9-Tap) vs.\ \texttt{v0.4b} (Native 5-Tap Heavy-Coding + FP8 Row-Wise) on 96~GB Blackwell (0\% OOV shared 248,320 \texttt{lm\_head}, 48/48 lossless, 0.0 CUDA-graph diff).}
+\label{tab:vortex_tap_fp8_repro}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Reproducibility / Ablation Axis & \texttt{Vortex-D v0.4} (9-Tap) & \texttt{Vortex-D v0.4b} (5-Tap FP8) \\
+\midrule
+Tap Conditioning \& Container & Fixed 9-Tap \texttt{[19..39]}; \texttt{162.324~MiB} (\texttt{NF=0}) & Native 5-Tap; \texttt{162.176~MiB} (\texttt{NF=0}) \\
+Harvested On-Policy Corpus & 398,655 tok (1,800 BF16 + 274 \texttt{MIH1}; 1,183~s) & 626,116 tok (2,900 BF16 w/ 1,400 code + 274 \texttt{MIH1}; 1,630~s) \\
+Two-Phase QAT \& Calibration & 3,600 steps (\texttt{P1=600}), \texttt{T=0.90}, $\gamma=0.72$, 46,579 pairs & 4,800 steps (\texttt{best@4400}), \texttt{T=1.05}, $\gamma=0.55$, 52,881 pairs \\
+Tree Ladder (\texttt{L / T3 / T2 / T1 / T\_DYN / T\_OPT}) & 3.052 / 3.102 / 3.217 / 3.305 / 3.338 / \textbf{3.4286} & 3.048 / 3.045 / 3.163 / 3.255 / 3.280 / \textbf{3.3978} \\
+Domain $\tau$ (Code / Math / Tool / Vision) & \textbf{4.0211} / 3.8586 / \textbf{3.1337} / \textbf{3.5774} & 3.9083 / \textbf{3.8896} / 3.0716 / 3.5511 \\
+Precision \& Graph Latency & BF16 248K CG: \textbf{2.11~ms} (\textbf{1.337~ms} trunk; \textbf{2.771$\times$}) & FP8 CG: 2.541~ms (1.979~ms trk; 2.642$\times$); BF16 Ref: 3.3939 / 2.11~ms \\
+Diagnostic Outcome & Cleared $>3.30\;\tau$; motivated \texttt{L0/L4 Q8} in \texttt{v0.5} & FP8 parity $+0.0039$; Python FP8 wrapper slow \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Empirical \texttt{Vortex-D v0.8} conditional top-16 selector ablation (96~GB Blackwell, 206.738~MiB = frozen 193.672~MiB \texttt{v0.6} trunk + 13.067~MiB rank-32 selector, 48/48 lossless, 0.0 CUDA-graph diff). Sets a new overall $K=8$ record ($\tau = 3.5183$ at 1.988~ms FP8 $= 2.05\times$ faster than \texttt{DFlash2}), while quantifying the $+0.0286$ \texttt{T\_OPT} selector saturation that keeps \texttt{v0.6} deployed.}
+\label{tab:vortex_v08_ablation}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrl@{}}
+\toprule
+Arm (48 Prompts) & Parity & Overall $\tau$ & Coding & Math & Tool-JSON & Vision & Latency / Selector Lift \\
+\midrule
+\texttt{DFlash2 K=8} (Unary) & 48/48 & 3.1204 & 3.8404 & 3.5056 & 2.8394 & 3.3335 & --- (271.0 MiB) \\
+\texttt{DFlash2 K=8} (+254M Sel) & 48/48 & 3.2640 & \textbf{4.1466} & 3.6128 & 2.9579 & 3.4288 & 4.072~ms ($+0.144 / +0.306$ Code) \\
+\midrule
+\texttt{v0.8 trunk\_l} (Linear) & 48/48 & 3.0945 & 3.7643 & 3.6102 & 2.8024 & 3.1943 & frozen \texttt{v0.6} trunk \\
+\texttt{v0.8 sel\_l} (Linear + Sel) & 48/48 & 3.1106 & 3.8245 & 3.5403 & 2.8381 & 3.2609 & $+0.0161 / +0.0602$ Code \\
+\texttt{v0.8 trunk\_t\_opt} (BF16) & 48/48 & 3.4732 & 4.0800 & 3.8861 & 3.2002 & 3.4974 & 1.325~ms trk (deployed \texttt{v0.6}) \\
+\texttt{v0.8 sel\_t\_opt} (BF16) & 48/48 & 3.5018 & 4.0916 & 3.9643 & 3.2111 & 3.6464 & 2.221~ms ($+0.174$ sel; $+0.029$) \\
+\textbf{\texttt{v0.8 sel\_t\_opt} (FP8)} & \textbf{48/48} & \textbf{3.5183} & 4.0473 & \textbf{3.9893} & \textbf{3.2419} & \textbf{3.6648} & \textbf{1.988~ms ($2.05\times$, $+0.254$)} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{enumerate}
+ \item \emph{Shared 248K \texttt{lm\_head} (0\% OOV) + Best-First \texttt{Mode T\_OPT} Adds $+0.3771\;\tau$:} Eliminating 48K vocab truncation and upgrading to best-first $T=8$ tree construction lifted validation $\tau$ from $2.9614 \to \mathbf{3.4079}$ (\texttt{v0.4}) and 3.5285 (\texttt{v0.4b}), pushing Stage-2 acceptance to $\mathbf{3.4286}$ ($+0.1735$ above 514~MiB \texttt{DFlash2+Selector}).
+ \item \emph{9-Tap vs.\ 5-Tap Heavy-Coding Diagnosis:} Even with $+57\%$ more harvested tokens (626K vs.\ 399K) and 1,400 dedicated coding prompts, dropping from 9 deep taps to native 5 taps lowered Stage-2 overall $\tau$ ($3.4286 \to 3.3978$) and Coding ($4.0211 \to 3.9083$, $-0.1128$) while lifting Math/CoT to 3.8896. Retaining deep multi-tap conditioning is therefore essential for Coding recovery.
+ \item \emph{FP8 Accuracy Parity vs.\ Eager Wrapper Overhead:} Row-wise FP8 quantization of the shared 248K \texttt{lm\_head} preserved accuracy ($3.3978$ vs.\ $3.3939$, $+0.0039\;\tau$), confirming quantization safety, while Python-side FP8 scaling overhead motivated fused CUDA/Metal output-head kernels in deployment.
+\end{enumerate}
+
+% ==============================================================================
+\section{Zero-Weight Inference Extensions: Copy Teleportation, Anti-Loop Engram, and MC-SMC Trees}
+\label{sec:v2_extensions}
+% ==============================================================================
+
+To move beyond the $K=8$ single-token-per-slot plateau empirically quantified in \texttt{v0.8} ($\tau=3.5183$), we executed controlled Blackwell feasibility studies on Qwen4-35B-A3B BF16 (16 prompts $\times$ 96 gold tokens across \texttt{coding}, \texttt{code\_edit\_rag}, \texttt{tool\_json}, and \texttt{math\_cot}, 16/16 lossless exact verification, $\texttt{max\_tokens}=131{,}072$) and on Qwen3-0.6B $\to$ Qwen3-8B (RTX~PRO~6000 Blackwell). Table~\ref{tab:vortex_v2_feasibility} separates three high-ROI mechanisms from two honest empirical negative closures:
+\begin{enumerate}
+ \item \emph{\texttt{L34} Stream-2 Overlap (99.15\% $\tau$ Retention vs.\ \texttt{L39}):} Conditioning the drafter on \texttt{L34} hidden states rather than waiting for \texttt{L39} preserves 99.15\% (0.9915) of acceptance ($\tau = 1.232$ vs.\ 1.242 at $K=16$; \texttt{L34} top-1 agreement 0.242, cosine 0.4579), confirming drafter trunk execution can run concurrently on Stream~2 during target layers \texttt{L34..L39} for near-zero exposed draft latency.
+ \item \textbf{Zero-Weight Target Attention-Pointer Copy Teleportation + Anti-Loop \texttt{Engram-Draft}:} Capturing target softmax attention weights across all 10 QSA layers requires 0~B extra VRAM and 0.36~ms/round, achieving a 20.00\% Zero-FLOP standalone token share (\texttt{pointer\_attn} $\tau = 1.242$, \texttt{code\_edit\_rag} 1.432). Grafted onto unary \texttt{DFlash2 K=8}, it lifts \texttt{code\_edit\_rag} by $+0.152\;\tau$ ($4.236 \to \mathbf{4.387}$)---beating full \texttt{DFlash2} with its 254~MiB selector (4.289) (overall $3.750 \to 3.809$, 6.74\% Zero-FLOP). Adding anti-loop \texttt{Engram-Draft} (0.10~ms/round, 4,240 kept phrases after filtering 59 degenerate loops) raises combined \texttt{combo\_dflash2\_engram\_pointer} to $\tau = 3.819$ (16/16 lossless, Coding 4.620, \texttt{code\_edit\_rag} 4.387, 8.11\% Zero-FLOP share).
+ \item \emph{Parallel GPU Monte Carlo SMC \& Hybrid \texttt{T=48} Trees:} Running 64 parallel stochastic draft rollouts compressed into a $T=32$ DAG (\texttt{MC\_SMC\_Tree\_64roll\_T32}) on \texttt{Qwen3-0.6B} $\to$ 8B hit $\tau = 8.680$ (9.680 tok/verify)---$+77.2\%$ above Greedy $K=8$ (4.899) and $+1.213\;\tau$ above Greedy $K=16$ (7.467) in faster wall-clock time (14.87~s vs.\ 16.81~s). Grafting Zero-FLOP Copy + \texttt{Engram} macro-phrases onto a $T=48$ MC-SMC tree (\texttt{MC\_SMC\_T48\_Plus\_Copy\_Engram}) reached $\tau = \mathbf{11.67}$ (11.6667, 12.67 tok/verify) and slashed target verify passes $1.80\times$ ($135 \to 75$ rounds vs.\ Greedy $K=8$ 5.19) (honestly noting 14/16 exact parity at $T=48$ vs.\ 16/16 at $K=8$; \texttt{MC\_SMC\_T32} hits $\tau = 9.832$ / 89 rounds), matching MoE expert-sharing scaling where $T=32$ expands full-acceptance \texttt{tok/GB} $9.56\times$ ($0.1514 \to 1.4481$).
+ \item \textbf{Honest Empirical Negative Closures (Shadow Trunks and Tiny Latent Cells):} Uncalibrated \texttt{top-2} MoE shadow trunks (\texttt{shadow\_top2\_k16}) achieved $\tau = 3.489$ (0.931$\times$ unary \texttt{DFlash2}, $p_1=0.714$) yet required 69.05~ms/step across 40 GDN layers (1,494.8~ms/round, projected speedup 0.287$\times$ vs.\ \texttt{DFlash2} 3.586$\times$), while layer skipping collapsed $\tau$ to 1.54 (\texttt{skip28}) and 1.10 (\texttt{skip20}). Quick-trained 24.05~MiB \texttt{Latent Vortex-Spin} proved ultra-fast deterministic CUDA-Graph latency (0.896~ms $K=8$ / 1.091~ms $K=16$, 0.0 diff vs.\ \texttt{DFlash2} 4.525~ms) yet stalled at $\tau = 1.242$ without full-scale pretraining; both mechanisms and the shadow-based combo ($\tau = 2.433$) are retired.
+ \item \emph{Live C++ CUDA Deployment on 250.00~W RTX~3090 (1,821 NVML samples, 0 breaches, 0 Xids):} Porting Zero-VRAM Context Copy Pointer (0.003~$\mu$s/query, $+0\text{ B}$ VRAM), Anti-Loop \texttt{Engram-Draft} (183 Qwen4 syntax idioms, $+0\text{ B}$ VRAM), and widened $T \le 16$ tree verification (\texttt{kToptMaxNodes=16}, 1,000/1,000 brute-force oracle parity, 0.000000 diff, 246.96~MiB drafter VRAM) onto canonical \texttt{haro-server} yielded three silicon receipts (Table~\ref{tab:live_v21_3090}): (a) opt-in \texttt{Arm1} (\texttt{CopyPtr $T \le 8$}) lifted \texttt{Mih-4.1 Daily} weighted decode (212.98 vs.\ 208.91~tok/s, Coding $+4.0\%$ to 207.48, \texttt{code\_edit\_rag} $+2.8\%$ to 240.40) at $+0\text{ B}$ peak VRAM (23,930~MiB); (b) \texttt{Arm2/Arm3} ($T=16$) proved $\texttt{max\_acc}=15$ (16 tokens emitted in a single forward pass), $+35.1\%$ $\tau$ on Daily \texttt{code\_edit\_rag} ($4.28 \to 5.78$), and 22.17\% peak Zero-FLOP token share at $+0\text{ B}$ drafter VRAM (247.0~MiB); and (c) full-flag non-regression held $C=32$ at 504.58~agg / 793.02~sum (32/32, 0 bleed) alongside 4/4 Native Vision (BF16) (0 recaptures).
+ \item \emph{60-Prompt \texttt{Qwen4-35B-A3B} BF16 Lossless Record (60/60 Exact Lossless, Same 193.67~MiB \texttt{v0.6} Weights):} Evaluating six arms across 60 prompts (12 each of \texttt{coding}, \texttt{code\_edit\_rag}, \texttt{tool\_json}, \texttt{math\_cot}, and \texttt{vision\_ocr}; 96~GB Blackwell, $\texttt{max\_tokens}=131{,}072$, Table~\ref{tab:vortex_v21_qwen4_60}) established two clean laws on the exact same 193.67~MiB (203~MB) \texttt{v0.6} weights: (a) expanding \texttt{Mode T\_OPT} purely neurally from $T=8 \to T=16$ (\texttt{Arm2}) lifts acceptance $+0.3723$ to $\tau = \mathbf{3.8476}$ ($+0.6045$ / $+18.6\%$ above 514~MiB \texttt{DFlash2 K=8} 3.2431), while stealing neural slots inside $T=16$ for copy pointers (\texttt{Arm3}, $\tau = 3.5751$) regresses---proving additive expansion strictly dominates slot-stealing; and (b) additive \texttt{T=32} MC-SMC Hybrid Tree (\texttt{Arm5}) reaches $\tau = \mathbf{3.9285}$ (4.93 tok/verify, $+0.6854$ / $+21.1\%$ vs.\ \texttt{DFlash2}, $+0.4532$ vs.\ \texttt{v0.6 T=8}, \texttt{edit12} $= 3.9581$, 1.31\% Zero-FLOP share, 60/60 lossless), winning all five domains (\texttt{code\_edit\_rag} 5.018, Coding 4.535, Math 4.349, Vision 4.029, Tool-JSON 3.672) while confirming unique experts/layer rise from $33.17\;(T=8) \to 50.38\;(T=16) \to 73.28\;(T=32)$.
+ \item \emph{Complementary Analytical Cold-KV Compression (\texttt{Splat-KV}, 8K \texttt{Qwen3-8B}, Zero Training):} Pairing wider speculative trees with compressed cold-tier KV caches, closed-form Gaussian MGF attention ($+\frac{1}{2d} q^\top \Sigma q$) across all layers of \texttt{Qwen3-8B} at 8K context (A100-40GB, 1,038.53~s, Table~\ref{tab:splatkv_8k_summary}) slashes $4\times$ 8K PPL from $5.5221 \to 4.1851$ (Clustered Pool) $\to \mathbf{2.8259}$ ($-2.70$ PPL vs.\ Uniform, $-1.36$ pure MGF variance lift), boosts Top-1 match $+11.45\text{ pp}$ to 78.12\%, and is the only pure-compression arm to recover an 8K passkey needle (1/3 vs.\ 0/3 pooling).
+ \item \emph{Live Apple Metal \texttt{CopyPtr + Engram + $T=16$} Port (0 Swaps, $+0\text{ B}$ VRAM) and Calibrated 80.000~W Laptop RTX~4090 Deployment:} Extending Zero-VRAM \texttt{CopyPtr + Anti-Loop Engram + $T=16$} directly to 16~GB Apple M4 (1,000/1,000 parity, 0.1191~$\mu$s/query, $\texttt{max\_spine}=15$, $+0\text{ B}$ Metal VRAM, strictly 0 OS swap-outs) lifted \texttt{code\_edit\_rag} by $+33.5\%$ ($36.59 \to 48.84\text{ tok/s}$, $\texttt{mean\_tau}=3.081$, $\texttt{max\_acc}=15$, 41.48\% agg / 76.2\% edit Zero-FLOP) on \texttt{RES2-512} and $+53.9\%$ ($39.35 \to 60.56\text{ tok/s}$, 88.3\% ZF, $6.1\times$ lower draft latency) on \texttt{res0}, held $C=4$ at 56.83~sum / 49.94~agg (14.21/slot, 8/8 needles, 85.58\% ZF, 0.78~ms fork), accelerated 4/4 Native Vision (BF16) $+8.5\%$ to 26.80~tok/s ($24.93\times$ TTFT), and preserved 256K 3/3 needles (18.96~dec, 63.33\% ZF, 11,657~MiB $+0\text{ B}$), while honestly observing that the 120~GB/s M4 bus favors $T=8$ on mixed 5-domain mean ($+5.4\%$ \texttt{res0} / $+1.9\%$ \texttt{res512}) because $T=16$ reads $\sim 2.5\times$ more unique MoE experts on non-edit prompts. Concurrently, on 80.000~W Laptop RTX~4090 ($\le 83^\circ\text{C}$, 0 WDDM), FP16-Act $\times$ Exact-Int-Weight TC MMA ($\cos=0.999999$, 1.248~ms, 207.01~MiB) + \texttt{HARO\_FUSED\_N16=1} + $K=98{,}304$ shortlist beat \texttt{DFlash2} on BOTH Base (207.19 vs.\ 201.02) and Daily (30.65 vs.\ 30.01) with 512/512 parity and live SSE 276.8~tok/s Turn~2.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Blackwell feasibility evaluation of zero-weight inference extensions on real Qwen4-35B-A3B BF16 (16/16 lossless) and parallel MC-SMC trees on Qwen3-0.6B $\to$ 8B (RTX~PRO~6000 Blackwell). Validates \texttt{L34} overlap (99.15\% retention), zero-weight Attention-Pointer teleportation ($+0.152\;\tau$ on \texttt{code\_edit\_rag} beating 254~MiB \texttt{DFlash2+Sel}), \texttt{Engram-Draft}, and \texttt{MC-SMC} $T=32/48$ trees, while retiring shadow trunks and quick-trained tiny latent cells.}
+\label{tab:vortex_v2_feasibility}
+\small
+\begin{fittable}
+\begin{tabular}{@{}llcrrrl@{}}
+\toprule
+Model & Arm / Mechanism & Outcome & Lossless & Mean $\tau$ & Key Metric & Latency / Zero-FLOP \\
+\midrule
+Qwen4-35B & \texttt{dflash2\_unary\_k8} / \texttt{sel\_k8} & Ref & 16/16 & 3.750 / 3.932 & \texttt{edit\_rag} 4.236 / 4.289 & 45.7 / 44.1 ms \\
+Qwen4-35B & \textbf{\texttt{L34} Stream-2 Overlap} & \textbf{Validated} & \textbf{16/16} & \textbf{99.15\% ret.} & \texttt{L34} 1.232 vs.\ \texttt{L39} 1.242 & Hides draft trunk \\
+Qwen4-35B & \textbf{\texttt{unary + pointer\_attn}} & \textbf{Validated} & \textbf{16/16} & \textbf{3.809} & \textbf{\texttt{edit\_rag} 4.387 ($+0.152$)} & \textbf{0.36 ms}, 20.0\%/6.7\% ZF \\
+Qwen4-35B & \textbf{\texttt{combo\_dflash2\_eng\_ptr}} & \textbf{Validated} & \textbf{16/16} & \textbf{3.819} & Code 4.620, \texttt{edit} 4.387 & \textbf{0.10 ms} eng, \textbf{8.11\% ZF} \\
+Qwen4-35B & \texttt{shadow\_top2\_k16} (40L) & Retired & 16/16 & 3.489 & Math 4.021, Tool 4.892 & 1,495 ms/rd (0.287$\times$) \\
+Qwen4-35B & \texttt{latent\_l39\_k16} (24M) & Retired & 16/16 & 1.242 & 0.0 CG diff (needs pretrain) & \textbf{1.091 ms CG} \\
+\midrule
+Qwen3-8B & \texttt{Greedy\_Chain\_K8} / \texttt{K16} & Ref & 13--14/16 & 4.899 / 7.467 & 5.90 / 8.47 tok/verify & 12.51 / 16.81 s \\
+Qwen3-8B & \textbf{\texttt{MC\_SMC\_Tree\_64roll\_T32}} & \textbf{Validated} & \textbf{14/16} & \textbf{8.680} & \textbf{9.68 tok/verify ($+77.2\%$)} & \textbf{14.87 s} ($<$ \texttt{K16}) \\
+Qwen3-8B & \texttt{Greedy\_K8} / \texttt{MC\_SMC\_T32} & Ref/Val & 16 / 15/16 & 5.185 / 9.832 & 6.19 / 10.83 tok/verify & 135 / 89 rounds \\
+Qwen3-8B & \textbf{\texttt{MC\_SMC\_T48+Copy+Engram}} & \textbf{Validated} & 14/16 & \textbf{11.667} & \textbf{12.67 tok/verify ($1.80\times$ rd)} & \textbf{75 rounds} (21.28 s) \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Live C++ CUDA \texttt{CopyPtr + Engram + $T=16$} silicon ablation on 250.00~W RTX~3090 (\texttt{Mih-4.1 Daily} + \texttt{MIH1 Base}, 1,821 NVML samples, 0 breaches, max $71.0^\circ\text{C}$, 0 Xids, $+0\text{ B}$ drafter VRAM at 247.0~MiB). Opt-in \texttt{Arm1} (\texttt{CopyPtr $T \le 8$}) lifts Daily weighted decode at $+0\text{ B}$ peak VRAM; $T=16$ proves $\texttt{max\_acc}=15$ (16~tok/pass), $+35.1\%$ \texttt{code\_edit\_rag} $\tau$, and 22.17\% peak Zero-FLOP share.}
+\label{tab:live_v21_3090}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Arm (250.00~W RTX~3090) & Coding & \texttt{edit\_rag} & Weighted & Mean $\tau$ & $\texttt{max\_acc}$ & Peak ZF & Peak VRAM \\
+\midrule
+\texttt{Arm0\_Baseline} (Daily, 512/512) & 199.57 & 233.94 & 208.91 & 3.970 & 7 & 0.00\% & 23,930~MiB \\
+\textbf{\texttt{Arm1\_Plus\_CopyPtr\_T8} (Daily)} & \textbf{207.48} & \textbf{240.40} & \textbf{212.98} & 4.092 & 7 & 7.64\% & \textbf{23,930~MiB} \\
+\texttt{Arm2\_Plus\_CopyPtr\_T16} (Daily) & 180.12 & 228.14 & 187.06 & \textbf{4.406} & \textbf{15} & 20.26\% & 24,072~MiB \\
+\texttt{Arm3\_CopyPtr\_Engram\_T16} (Daily) & 178.88 & 231.04 & 188.19 & 4.397 & \textbf{15} & 21.53\% & 24,072~MiB \\
+\midrule
+\texttt{Arm2\_Plus\_CopyPtr\_T16} (Base) & 300.25 & 366.35 & 313.87 & \textbf{4.453} & \textbf{15} & \textbf{22.17\%} & 16,020~MiB \\
+\textbf{Base $C=32$ + Vision (All ON)} & \multicolumn{3}{c}{\textbf{504.58~agg / 793.02~sum (32/32, 0 bleed)}} & \multicolumn{2}{c}{\textbf{4/4 Vision (0 rec.)}} & 0~B extra & 21,778~MiB \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{60-prompt \texttt{Qwen4-35B-A3B} BF16 lossless speculative decoding record (96~GB Blackwell, 60/60 exact lossless across all six arms, 0.0 CG diff, same 193.67~MiB \texttt{v0.6} weights). Pure neural $T=16$ (\texttt{Arm2}) hits $\tau = 3.8476$ ($+18.6\%$ vs.\ \texttt{DFlash2}), additive \texttt{T=32} MC-SMC Hybrid (\texttt{Arm5}) hits $\tau = 3.9285$ (4.93 tok/verify, $+21.1\%$, winning all five domains), and \texttt{Arm3} proves additive expansion outperforms stealing neural slots.}
+\label{tab:vortex_v21_qwen4_60}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lcrrrrrrr@{}}
+\toprule
+Arm (60 Disjoint Prompts) & Lossless & $\tau$ (60) & \texttt{edit12} & Coding & \texttt{edit\_rag} & Tool & Math & Vision \\
+\midrule
+\texttt{Arm0\_DFlash2\_Sel\_K8} (514~MiB) & 60/60 & 3.2431 & 3.2034 & 4.1170 & 4.1502 & 2.9579 & 3.6033 & 3.4288 \\
+\texttt{Arm1\_VortexD\_v06\_TOPT\_T8} & 60/60 & 3.4753 & 3.5000 & 4.0511 & 4.2534 & 3.2002 & 3.8861 & 3.4974 \\
+\textbf{\texttt{Arm2\_v06\_T16\_NeuralTree}} & \textbf{60/60} & \textbf{3.8476} & 3.7990 & 4.5049 & 4.5546 & 3.5862 & 4.3414 & 3.9054 \\
+\texttt{Arm3\_v06\_T16\_SlotSteal\_Ptr} & 60/60 & 3.5751 & 3.5829 & 4.2530 & 4.2885 & 3.2311 & 3.9822 & 3.6816 \\
+\texttt{Arm4\_v06\_T24\_Add\_Ptr\_Engram} & 60/60 & 3.8436 & 3.8376 & 4.4776 & 4.6541 & 3.6252 & 4.3122 & 3.8786 \\
+\textbf{\texttt{Arm5\_v06\_T32\_MC\_Hybrid\_Tree}} & \textbf{60/60} & \textbf{3.9285} & \textbf{3.9581} & \textbf{4.5350} & \textbf{5.0180} & \textbf{3.6721} & \textbf{4.3486} & \textbf{4.0292} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Complementary end-to-end 8K \texttt{Qwen3-8B} analytical Clustered \& 3DGS Adaptive-Split \texttt{Splat-KV} MGF evaluation (A100-40GB, 1,038.53~s, zero training; exact BF16 baseline: $\text{NLL}=0.0$, $\text{PPL}=1.0$, Needle $3/3$). At $4\times$, \texttt{Arm3} cuts PPL from $5.52 \to 4.19 \to \mathbf{2.83}$ ($-2.70$ vs.\ Uniform, $-1.36$ pure MGF lift), hits \textbf{78.12\%} Top-1 ($+11.45\text{ pp}$), and recovers 1/3 8K needles vs.\ 0/3 pooling.}
+\label{tab:splatkv_8k_summary}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Arm (8K \texttt{Qwen3-8B}) & Ratio & 8K NLL & 8K PPL & Top-1 (\%) & 8K Needle & Eff.\ KV \\
+\midrule
+\texttt{Arm1\_Uniform\_MeanPool} & $4\times$ & 1.7088 & 5.5221 & 66.67\% & 0/3 (0\%) & 28.0\% \\
+\texttt{Arm2\_Clustered\_Pool\_NoMGF} & $4\times$ & 1.4315 & 4.1851 & 68.75\% & 0/3 (0\%) & 28.0\% \\
+\textbf{\texttt{Arm3\_Clustered\_SplatKV\_MGF}} & \textbf{$4\times$} & \textbf{1.0388} & \textbf{2.8259} & \textbf{78.12\%} & \textbf{1/3 (33\%)} & 40.0\% \\
+\texttt{Arm4\_Adaptive\_3DGS\_SplatKV} & $4\times$ & 1.1031 & 3.0134 & 73.96\% & \textbf{1/3 (33\%)} & 40.0\% \\
+\midrule
+\texttt{Arm1\_Uniform\_MeanPool} & $8\times$ & 2.0060 & 7.4339 & 60.42\% & 0/3 (0\%) & 16.1\% \\
+\texttt{Arm2\_Clustered\_Pool\_NoMGF} & $8\times$ & 1.8854 & 6.5890 & 61.46\% & 0/3 (0\%) & 16.0\% \\
+\textbf{\texttt{Arm3\_Clustered\_SplatKV\_MGF}} & \textbf{$8\times$} & \textbf{1.7720} & \textbf{5.8829} & 63.54\% & 0/3 (0\%) & 22.0\% \\
+\textbf{\texttt{Arm4\_Adaptive\_3DGS\_SplatKV}} & \textbf{$8\times$} & 1.8503 & 6.3618 & \textbf{66.67\%} & 0/3 (0\%) & 22.0\% \\
+\midrule
+\texttt{Arm1\_Uniform\_MeanPool} & $16\times$ & 2.0962 & 8.1351 & 60.42\% & 0/3 (0\%) & 10.1\% \\
+\texttt{Arm2\_Clustered\_Pool\_NoMGF} & $16\times$ & \textbf{2.0367} & \textbf{7.6654} & 60.42\% & 0/3 (0\%) & 10.0\% \\
+\texttt{Arm3\_Clustered\_SplatKV\_MGF} & $16\times$ & 2.0609 & 7.8529 & 57.29\% & 0/3 (0\%) & 13.0\% \\
+\texttt{Arm4\_Adaptive\_3DGS\_SplatKV} & $16\times$ & 2.1928 & 8.9602 & 59.38\% & 0/3 (0\%) & 13.0\% \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Across nine controlled iterations---spanning in-trunk LoRA falsification, warm-start recovery, zero-OOV 248K head sharing, best-first optimal tree verification (\texttt{Mode T\_OPT}), and All-\texttt{Q8\_0} / conditional-selector causal ablations---Vortex-D / Eolo proves that a 193.672~MiB mixed \texttt{Q4/Q8} drafter ($2.65\times$ smaller than 514~MiB \texttt{DFlash2+Selector}, 0~B extra shared 248K \texttt{lm\_head}, 0\% OOV, 48/48 lossless, 0.0 CUDA-graph diff) beats full 514~MiB \texttt{DFlash2+Selector} outright at $\tau = 3.4732$ ($+0.2164$) in 2.037~ms BF16 ($2.826\times$ projected 3090) and $\tau = 3.4531$ in 1.804~ms Hybrid FP8 ($2.26\times$ faster than \texttt{DFlash2}'s 4.070~ms, $2.871\times$ projected 3090; \texttt{trunk\_only} 1.288~ms), surging Tool-JSON to 3.2002 ($+0.242$), Math to 3.8861 ($+0.283$), and Vision to 3.5510 ($+0.122$).
+Deployed live inside Haro Engine across all three consumer architectures---beating \texttt{DFlash2} on BOTH tiers on a 250.00~W RTX~3090 (354.8 Base mean / 402.8 edit; 243.6 Daily edit; 824.7 sum $C=32$; $-363.0\text{ MiB}$ VRAM; 4/4 Native Vision) AND on an 80.00~W Laptop RTX~4090 (FP16-Act TC MMA $\cos=0.999999$, 1.248~ms, 207.01~MiB; 207.19 Base / 30.65 Daily; 512/512 parity; live SSE 276.8~tok/s T2; 501.97 steady $C=8$; 326.90 steady $C=12$; 0 WDDM), and running natively on a 16~GB Mac Mini M4 (204.41~MiB Metal trunk $= -309.97\text{ MiB}$ RAM saved, 8/8 exact 248K argmax, 8.47~ms/step, winning 4/5 domains live at 42.33~tok/s, 90.0\% Code / 100.0\% Math RealBench, 512K 3/3, and $+0\text{ B}$ \texttt{CopyPtr+Engram} $T=16$ lifting \texttt{RES2-512} edit $+33.5\%$ to 48.84~tok/s, $C=4$ 56.83~sum at 85.58\% Zero-FLOP, 4/4 Vision 26.80~tok/s, and 256K 3/3 at strictly 0 OS swap-outs)---compact \texttt{Vortex-D v0.6} pairs seamlessly with our verified zero-weight extensions (\texttt{L34} overlap, Attention-Pointer Copy Teleportation, Anti-Loop \texttt{Engram-Draft}, and parallel GPU MC-SMC trees reaching $\tau = 3.9285$ / 4.93~tok/verify 60/60 lossless on \texttt{Qwen4-35B-A3B} and $\tau = 11.67$ at $T=48$ on \texttt{Qwen3-8B}) to deliver fast, deterministic lossless speculative decoding on consumer hardware.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

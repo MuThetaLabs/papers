@@ -1,0 +1,313 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\emergencystretch=3em
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\title{MIH1 and TQT: Zero-LUT Trellis Quantization with Mechanized Lean~4 Verification Across 35B to 1.1T MoE Models}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs/mih}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Sub-3-bit quantization of Mixture-of-Experts (MoE) language models often preserves short-context perplexity while silently degrading multi-turn coding agents, long-context retrieval, and multimodal vision.
+We introduce TQT (table-free trellis quantization) and the MIH1 progressive binary container, an open-source weight and KV-cache codec built for consumer GPUs and unified-memory silicon.
+TQT decodes routed expert weights strictly in ALU registers without lookup tables, clamps every block scale to finite IEEE-754 bounds, locks non-routed spines and vision towers in untouched BF16/FP16, and layers progressive Gaussian Lloyd-Max residual planes over a single 2.125-bit base bitstream.
+On full-model Apple M4 streaming, eliminating lookup tables avoids L1/L2 cache-line thrashing that slows a 64~KiB codebook LUT by 21\% to 38\% despite an isolated microbenchmark win.
+All 24 decode and fused-GEMV theorems are machine-checked in Lean~4 with zero \texttt{sorry}.
+Across four MoE architectures spanning 35B to 1.1T parameters, TQT collapses onto a universal rate-distortion curve within 0.01~dB.
+Anchored against exact 60~GiB BF16 on our 41-task agentic benchmark (87.8\% ceiling), unadapted MIH1 recovers up to 97.2\% of unquantized accuracy and surpasses exact BF16 when paired with frozen-weight tool rules.
+Finally, we falsify block-64 Hadamard residual rotations (+0.00~dB SQNR), confirming that base trellis residuals are already near-Gaussian.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Deploying frontier Mixture-of-Experts (MoE) models locally on 12--24~GB consumer GPUs and 16~GB unified-memory desktops exposes three coupled bottlenecks: weight memory footprint, multi-hundred-thousand-token KV-cache growth, and silent agentic degradation under aggressive quantization.
+A 35B-parameter sparse MoE such as Qwen4-35B-A3B occupies 60.0~GiB in exact BF16 and 16.25--31.0~GiB in conventional 3-to-4-bit GGUF formats, forcing expert eviction over PCIe or macOS swap thrashing once long contexts or a BF16 multimodal vision encoder share the same device.
+
+Compounding this systems problem is an evaluation blind spot.
+Standard quantization benchmarks rely heavily on WikiText-2 perplexity, single-turn accuracy, or truncated 4K--16K output limits.
+In practice, coding agents with long reasoning chains and multi-turn tool calls fail through repeat loops, malformed tool schemas, or speculative-decoding KV rollback corruption long before perplexity registers an alarm.
+Without measuring the unquantized Exact BF16 ceiling on the identical agentic benchmark at full output token budgets ($\texttt{max\_tokens}=131{,}072$), it is impossible to distinguish genuine quantization error from baseline model limitations.
+
+We present TQT and MIH1, a clean-room Apache-2.0 quantization codec, kernel suite, and progressive weight container verified across four consumer silicon tiers under strict hardware power and swap envelopes: a 24~GB RTX~3090 (250~W cap), a 16~GB Laptop RTX~4090 (80~W cap), a 16~GB Mac Mini M4 (zero OS swap-outs), and a 12~GB Turing RTX~2060 (125~W cap).
+Building on SealKV~\cite{sealkv2026}, tqLLM~\cite{tqllm2026}, QTIP~\cite{qtip2024}, StreamingLLM~\cite{streamingllm2024}, TensorLean~\cite{tensorlean2026}, and S-Code~\cite{scode2026}, we make five contributions:
+
+\begin{enumerate}
+ \item \textbf{Register-Decoded Zero-LUT Codec and Progressive Container:} A single encoding pass emits a 2.125-bit base bitstream for routed MoE experts plus progressive Gaussian Lloyd-Max residual planes (\texttt{RES1}--\texttt{RES4-LM}) while preserving embeddings, attention/recurrent projections, routers, norms, shared experts, and vision towers in untouched BF16/FP16.
+ \item \textbf{Mechanized Formal Verification:} All core decode specifications, finite-scale clamping (\texttt{TQT-CLAMP-1}), and fused-GEMV duality lemmas are machine-checked in Lean~4.36.0 + Mathlib with zero \texttt{sorry} and standard axioms only.
+ \item \textbf{Universal Cross-Architecture Rate-Distortion Scaling:} Across four MoE families spanning BF16, FP8, and MXFP4 sources from 35B to 1.1T parameters, TQT converges to a single rate-distortion curve within 0.01~dB with zero non-finite scales.
+ \item \emph{Exact BF16 Agentic Anchor and Consumer Deployment:} Evaluating Exact 60~GiB BF16 head-to-head against quantized deployments establishes the true unquantized ceiling and verifies pure-VRAM million-token recall, concurrent serving, and Native Vision (BF16) across CUDA and Apple Metal (detailed in Section~\ref{sec:results}).
+ \item \textbf{Explicit Empirical Falsifications:} We document two negative findings alongside our positive results: block-64 Hadamard residual rotations fail to improve SQNR and degrade vision fidelity, and blind additive routing boosts fail random-placebo separation despite sharp causal knockout necessity.
+\end{enumerate}
+
+% ==============================================================================
+\section{Zero-LUT Trellis Codec, Progressive Residuals, and Lean~4 Verification}
+\label{sec:method}
+% ==============================================================================
+
+\subsection{Register-Decoded \texttt{TQT-c2} Base and \texttt{TQT-CLAMP-1}}
+\label{sec:tqt_base}
+
+Lookup-table vector quantizers contend for GPU shared memory and L1/L2 cache bandwidth during memory-bound MoE decoding.
+Following QTIP's computed-codebook paradigm~\cite{qtip2024} and tqLLM's \texttt{c2} bit-mixing layout~\cite{tqllm2026}, \texttt{TQT-c2} partitions each routed expert matrix into 128-weight blocks (16-bit finite block scale plus packed trellis path bits at $k_v \in \{4, 5, 6, 8\}$ bits/window, yielding 2.125, 2.625, 3.125, and 4.125~bpw wire rates).
+At decode time, a 4-window instruction-level-parallel ALU sequence reconstructs half-precision pairs (\texttt{add.rn.f16x2} on CUDA; \texttt{4-blocks/SIMD} coalesced \texttt{2x uint32\_t} zero-shuffle arithmetic + hardware \texttt{simdgroup\_matrix} MMA on Apple Metal) strictly in registers with zero shared-memory or global LUT reads, followed by an in-register Walsh-Hadamard inverse transform.
+
+\paragraph{Empirical Proof of Zero-LUT Advantage Under Cold-DRAM Streaming.}
+We directly ablated a compile-time 64~KiB bit-exact \texttt{half2[16384]} codebook LUT (\texttt{HARO\_MIH1\_USE\_LUT=1}) against pure zero-LUT ALU decoding (\texttt{USE\_LUT=0}) on 16~GB Apple M4 unified memory.
+In an isolated 32~MiB single-layer microbench where the 64~KiB table stays resident in L2/SLC, \texttt{LUT=1} beat \texttt{IQ2\_XXS} by $1.52\times$ ($349.1$ vs.\ $529.1\,\mu\text{s}$ at $T=16$).
+However, under real end-to-end 40-layer 7.97~GiB cold-DRAM streaming inside \texttt{haro-server}, \texttt{LUT=1} regressed $-21\%$ to $-38\%$ across every workload (28.07 vs.\ 36.14~tok/s novel; 51.79 vs.\ 71.82~tok/s code edit; 46.18 vs.\ 51.71~tok/s $C=4$ shared-repo) because random 14-bit LUT gathers across 1,024 cache lines thrash L1/L2 cache lines.
+Keeping \texttt{TQT-c2} strictly zero-LUT eliminates that cache thrashing and drives native \texttt{MIH1} to 71.82~tok/s edits and 71.35~tok/s $C=2$ CoW on 16~GB Apple M4 at strictly 0 OS swap-outs.
+This mirrors independent production kernel benchmarking by Oliaro et al.\ (\texttt{FastKernels}~\cite{oliaro2026fastkernels}), who show that isolated kernel speedups ($1.6\times\text{--}6.6\times$) routinely shrink or invert ($\le 1.25\times$, with only 20\% drop-in correctness) under full-model end-to-end serving.
+
+To guarantee numerical safety across trillion-parameter and mixed-dtype (BF16/FP8/MXFP4) checkpoints, every block scale enforces \texttt{TQT-CLAMP-1} ($\texttt{scale} \le \texttt{0x7BFF}$, the largest finite IEEE-754 binary16 value).
+In CUDA (\texttt{sm\_75}--\texttt{sm\_120}) and Apple Metal (\texttt{M4}), our decoders check finite scales inline during sequential pinned staging (\texttt{FILE\_FLAG\_SEQUENTIAL\_SCAN} / \texttt{MADV\_SEQUENTIAL}), reporting zero non-finite scales across all evaluated checkpoints.
+
+\subsection{Full-BF16 Spine Lock and Progressive Gaussian Lloyd-Max Residuals}
+\label{sec:residuals}
+
+Quantizing embeddings, language-model heads, attention/linear-recurrent projections (GDN/QSA/MLA), MoE routers, layer norms, shared experts, or multimodal vision encoders (\texttt{visual.*}) disproportionately damages tool-calling syntax and OCR fidelity.
+Our \texttt{MIH1} recipe locks the entire non-routed spine and vision projector (\texttt{mmproj-BF16.gguf}, 861.0~MiB) in untouched BF16/FP16 and quantizes routed MoE experts exclusively.
+Multi-domain rare-expert AWQ calibration (including $3\times$ \texttt{tool\_json} weighting) raises routed expert calibration coverage to 246.6/256 experts and reduces \texttt{tool\_json} KL by 41.3\%.
+
+Rather than emitting incompatible checkpoints for different RAM/VRAM tiers, a single encoding pass writes the \texttt{MIH1} 512-byte header container with a 2.125-bpw \texttt{TQT-2.125} base slab (7.97~GiB for Qwen4-35B-A3B) plus optional progressive residual planes (\texttt{RES1}, \texttt{RES2-LM}, \texttt{RES3-LM}, \texttt{RES4-LM}) quantized with optimal Gaussian Lloyd-Max centroids per 64-weight group.
+On full 40-layer Qwen4-35B-A3B, replacing uniform residuals with Gaussian Lloyd-Max \texttt{RES2-LM} reduced 40-layer exact KL by 29.1\% ($0.1729 \to 0.1225$) while beating uniform \texttt{RES3} at 3.8~GiB lower RAM footprint.
+At runtime, profile-ranked VRAM pinning keeps the 7.97~GiB base slab 100\% resident in VRAM on 16~GB GPUs (plus 922 hottest \texttt{RES2-LM} experts on 16~GB Ada, or 100\% of all 40/40 \texttt{RES2-LM} layers on 24~GB Ampere), while cold residual experts stream asynchronously over pinned host memory.
+The same base slab supports zero-extra-VRAM self-drafting when no external drafter is attached, or pairs directly with \texttt{DFlash2 K=8} (\texttt{--draft-tap block-input --draft-conf 0.50}) for bit-exact speculative verification.
+
+\subsection{Deferred-Commit \texttt{SealKV B=64} and Warp-0 \texttt{LSA-32 $\pm 1$} Halo}
+\label{sec:sealkv_halo}
+
+For long-context KV compression, \texttt{TQT-KV4} (2.125~bpw) and \texttt{TQT-KV5} (2.625~bpw) combine 64-token open-block sealing and per-block FP16 mean centering ($k_\mu, v_\mu$) modeled after SealKV~\cite{sealkv2026} with StreamingLLM's 64-token FP16 attention sink~\cite{streamingllm2024}, packing Viterbi back-pointers into 41.0~KiB of shared memory (fitting beneath the 48~KiB default CUDA carve-out).
+During speculative decoding, eager sealing of speculative draft tokens corrupts block means upon rejection and causes multi-turn coding agents to collapse (16.7\% Suite~B on unsealed 4-bit KV).
+Switching \texttt{SealKV B=64} to \textbf{deferred commit-on-advance} seals a 64-token block only once its tokens are irreversibly committed, achieving 0-byte rollback diff across 54 poisoned speculative steps on Apple Metal and across $T=8\text{--}512$ on CUDA.
+
+At million-token scales with 64-token paged sparse attention (LSA-32), needles whose anchor phrase falls near a page boundary ($\texttt{pos} \bmod 64 \in \{48, 50, 52\}$) split their payload onto page $p+1$, causing standard top-$k$ page selection to drop the answer (0/3 on boundary unit tests).
+We eliminate this failure with a warp-0 register-only \texttt{LSA-32 $\pm 1$} neighbor-page halo (\texttt{lsa\_apply\_halo\_pm1\_warp}) using a 5-stage 32-lane bitonic sort and single-instruction \texttt{\_\_ballot\_sync} deduplication across all four LSA selectors.
+The halo consumes 0~B of extra KV VRAM and 0 extra attention cells, adds only $+7.27\,\mu\text{s}$ ($+2.42\%$ of 300~$\mu\text{s}$ QSA latency), and restores boundary retrieval from 0/3 to 3/3 across all four selectors.
+
+\subsection{Mechanized Lean~4.36.0 Verification}
+\label{sec:lean}
+
+We formalize the mathematical specification of TQT decoding, finite-scale clamping, and fused-GEMV duality in Lean~4.36.0 with Mathlib~\texttt{v4.36.0}, inspired by TensorLean's formalization workflow~\cite{tensorlean2026}.
+Three verification files compile cleanly via \texttt{lake build} (exit~0, 6,378 jobs, 589.77~s on a 6-vCPU x86-64 host, peak RSS 26.5~GB dominated by the kernel check of $H \cdot H = 128 I$):
+
+\begin{itemize}
+ \item \texttt{TqtDecodeSpec.lean}: 42 theorems (11 stated headline theorems) verifying zero-LUT bit-window decoding, Walsh-Hadamard orthogonality ($H \cdot H = 128 I$), and \texttt{TQT-CLAMP-1} finiteness guarantees.
+ \item \texttt{TqtFusedGemvSpec.lean}: 23 theorems (13 stated headline theorems) proving algebraic equivalence (duality) between separate dequantization-then-GEMV and fused register-decoded GEMV, together with error bounds.
+ \item \texttt{TqtAxioms.lean}: Audits all 24 stated theorems via \texttt{\#print axioms}, confirming zero \texttt{sorry}, zero \texttt{admit}, zero \texttt{native\_decide}/\texttt{bv\_decide}, and reliance solely on Lean's standard axioms \texttt{[propext, Quot.sound, Classical.choice]} (three theorems depend on no axioms).
+\end{itemize}
+
+\noindent\textbf{Verification boundary:} Lean proves the mathematical specifications (decode, clamp, duality, and error bounds).
+Equivalence between the Lean specification and the compiled CUDA/Metal kernels is established empirically by two separate checks: differential Python transliteration (\texttt{tests/test\_lean\_defs.py}, all 7 layers passed) and silicon parity tests (60/60 GEMV relative $L_2 \le 2.865 \times 10^{-7}$ on Ada \texttt{sm\_89}; 0-bitdiff on Apple M4 Metal; 24/24 dual-attention parity on L4 and RTX~3090).
+
+% ==============================================================================
+\section{Empirical Results, Exact BF16 Anchor, and Negative Findings}
+\label{sec:results}
+% ==============================================================================
+
+\subsection{Evaluation Protocol and Hardware Safety Envelopes}
+\label{sec:eval_proto}
+
+Every pack and serving optimization is gated on RealBench-41: 20 unit-tested coding tasks (Suite~A), 6 multi-turn tool-use coding-agent tasks measuring both pass rate and repeat-loop rate (Suite~B), and 15 multi-step math tasks (Suite~C), always executed with $\texttt{max\_tokens}=131{,}072$ (128K) so long reasoning traces and tool calls never truncate.
+All GPU benchmarks enforce continuous 1-Hz NVML PowerGuard monitoring:
+24~GB RTX~3090 at \texttt{250.00~W} exact (0 breaches, 0 Xids),
+16~GB Laptop RTX~4090 at \texttt{80.00~W} exact (0 thermal latches, 0 Windows WDDM warnings),
+16~GB Mac Mini M4 at strictly \texttt{0} OS swap-outs, and
+12~GB RTX~2060 at \texttt{125.00~W} exact ($\le 87^\circ\text{C}$, 0 swap).
+Speculative acceleration uses \texttt{DFlash2} (\texttt{--draft-tap block-input --draft-conf 0.50}, $K=8$ single-stream, $K=4$ multi-serve on M4) or native \texttt{VXDF} drafting.
+We always separate brand-new \emph{novel} decode (zero prompt overlap) from bit-exact \emph{edit} decode (prompt overlap with wide $T=512$ verification).
+
+\subsection{Exact 60~GiB BF16 Ceiling Anchor vs.\ Native \texttt{MIH1} Deployments}
+\label{sec:bf16_anchor}
+
+Table~\ref{tab:bf16_anchor} anchors Qwen4-35B-A3B in Exact 60.0~GiB BF16 (96~GB Blackwell, exact reference GDN, 424.51~s) against unadapted native \texttt{MIH1} packs, a 4.33-bpw GGUF reference (\texttt{UD-IQ4\_XS}), and our consumer silicon deployments.
+Exact BF16 scores 36/41 (87.8\%): Suite~A 18/20 (failing \texttt{A19} \texttt{schedule\_min\_rooms} and \texttt{A20} \texttt{decode\_rle} \texttt{MemoryError}), Suite~B 3/6 (0 loops, 100\% valid JSON), and Suite~C 15/15 (100\%).
+This proves that \texttt{A19} and \texttt{A20} are baseline BF16 ceiling misses rather than quantization defects.
+Re-evaluated against this true 36/41 ceiling, unadapted \texttt{Mih-4.1 Pro} (7.97~GiB Base VRAM) retains 94.4\% of Exact BF16 (34/41, beating 16.25~GiB \texttt{UD-IQ4\_XS} by $+9$ tasks), and \texttt{Mih v4.4} (11.72~GiB Base) retains 97.2\% (35/41, 19/20 Suite~A).
+Adding zero-leakage frozen-weight \texttt{S-Code}~\cite{scode2026} (distilling 2--3 workspace tool rules strictly from Pass-1 sandbox verifier error strings, never ground truth) lifts Suite~B to 6/6 across all three consumer devices: 38/41 (92.7\%) on the 80.00~W 16~GB Laptop RTX~4090 and 40/41 (97.6\%) on both the 250.00~W RTX~3090 and the 16~GB Mac Mini M4.
+
+\begin{table}[t]
+\centering
+\caption{Full 41-task RealBench ($\texttt{max\_tokens}=131{,}072$) anchoring Exact 60~GiB BF16 Qwen4-35B-A3B against unadapted \texttt{MIH1} packs, \texttt{UD-IQ4\_XS}, and consumer deployments (\texttt{DFlash2 K=8}). Zero-leakage \texttt{S-Code} rows keep model weights 100\% frozen and distill rules strictly from Pass-1 verifier errors.}
+\label{tab:bf16_anchor}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Model / Pack & Base VRAM & Exact KL & Suite A & Suite B & Loops & Suite C & Total / 41 \\
+\midrule
+\textbf{Exact BF16 Anchor (Blackwell)} & \textbf{60.0 GiB} & \textbf{0.0000} & 18/20 & 3/6 & 0\% & 15/15 & \textbf{36/41 (87.8\%)} \\
+\texttt{Mih-4.1 Pro} (unadapted) & 7.97 GiB & 0.0359 & 17/20 & 2/6 & 0\% & 15/15 & 34/41 (94.4\% BF16) \\
+\texttt{Mih v4.4} (unadapted) & 11.72 GiB & 0.0263 & 19/20 & 1/6 & --- & 15/15 & 35/41 (97.2\% BF16) \\
+\texttt{Mih v4.5-RES4} (unadapted) & 11.72 GiB & 0.0229 & 17/20 & 2/6 & 0\% & 14/15 & 33/41 (retired) \\
+\texttt{UD-IQ4\_XS} GGUF ref (4.33~bpw) & 16.25 GiB & 0.0512 & --- & --- & --- & --- & 25/41 (61.0\%) \\
+\midrule
+Laptop 4090 80.00~W + \texttt{S-Code} & 16~GB Ada & --- & 17/20 & 6/6 & 0\% & 15/15 & \textbf{38/41 (92.7\%)} \\
+RTX 3090 250.00~W + \texttt{S-Code} & 24~GB Amp & --- & 19/20 & 6/6 & 0\% & 15/15 & \textbf{40/41 (97.6\%)} \\
+16~GB Mac Mini M4 + \texttt{S-Code} & 16~GB M4 & --- & 19/20 & 6/6 & 0\% & 15/15 & \textbf{40/41 (97.6\%)} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Universal Rate-Distortion Collapse Across $31.4\times$ Scale and Four-Tier Silicon Results}
+\label{sec:scaling_and_silicon}
+
+Table~\ref{tab:universal_scaling} summarizes our cross-architecture rate-distortion measurements from 35B to 1.1T parameters.
+Despite spanning three source precisions (BF16, FP8, MXFP4) and distinct activations (including $\text{ReLU}^2$ on Ergo 1.1T), every family converges to $11.03\text{--}11.04\text{ dB}$ on \texttt{TQT-2.125}, $13.99\text{--}14.00\text{ dB}$ on \texttt{TQT-2.625}, and $29.05\text{--}29.06\text{ dB}$ on \texttt{TQT-2.625+RES3-LM} ($\le 0.008\text{ dB}$ drift, 0 non-finite scales, entropy $H_0 = 7.99997\text{--}7.99998\text{ bits/byte}$).
+Full multi-layer production encoding is underway on GLM-5.3 (7/42 layers synced at 26.089~dB) and DeepSeek-V4.1 (5/40 layers synced at 26.089~dB, reducing routed MoE size $2.00\times$ vs.\ MXFP4 to 134.5~GiB Base).
+
+\begin{table}[t]
+\centering
+\caption{Universal rate-distortion invariance of \texttt{TQT-c2} across four MoE model families ($31.4\times$ scale, three source dtypes, 0 non-finite scales). Giant-model rows denote 4-layer pilots (10/10 verification gates passed); multi-layer production encoding is ongoing.}
+\label{tab:universal_scaling}
+\small
+\begin{fittable}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Model Family (Source Dtype) & Scope & \texttt{TQT-2.125} & \texttt{TQT-2.625} & \texttt{TQT26+RES3-LM} & $H_0$ (b/B) & NF Scales \\
+\midrule
+Qwen4-35B-A3B (BF16) & Full 40/40L & 11.033 dB & 13.992 dB & 29.051 dB & 7.9994 & 0 \\
+GLM-5.3-Flash 321B (FP8) & 4L pilot (7/42L enc.) & 11.032 dB & 13.991 dB & 29.051 dB & --- & 0 \\
+DeepSeek-V4.1-Flash 552B (MXFP4) & 4L pilot (5/40L enc.) & 11.032 dB & 13.991 dB & 29.051 dB & 7.99998 & 0 \\
+Amazon-FMR/Ergo 1.1T (MXFP4) & 4L pilot ($\text{ReLU}^2$) & 11.040 dB & 14.003 dB & 29.057 dB & 7.99997 & 0 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Table~\ref{tab:four_tier_silicon} consolidates verified end-to-end runtime measurements across our four consumer silicon tiers running Haro Engine.
+On the 80.00~W 16~GB Laptop RTX~4090, native \texttt{MIH1} kernels reach $124.40\,\mu\text{s}$ at $T=8$ ($2.13\times$ faster than GGUF \texttt{IQ2\_XXS} at $264.50\,\mu\text{s}$; $6.12\times$ faster cold boot at 15.79~s), keep all 10,240 experts resident alongside the 861~MiB BF16 vision tower ($235.6\text{ vs.\ }196.8\text{ tok/s}$ Native Vision (BF16) decode, $+19.7\%$ over GGUF which evicted 849 experts; $8.31\times$ Turn-2 image KV reuse TTFT), lock 9/9 pure-VRAM needles through 989K and 1.25M pure-VRAM-KV recall (3/3 verbatim, 1,141~MiB free, 0 WDDM), scale multi-serve to $175.5\text{ agg} / 249.3\text{ steady}$ at $C=8$ and $217.7\text{ agg} / 324.5\text{ steady}$ shared-repo \texttt{PLD}, and run 24/24 zero-retrain 26K GraphRAG CoW ($16.66\times\text{--}18.85\times$ warm TTFT, $3.1\,\mu\text{s}$ LoRA hot-swap, 0 recaptures) alongside 6/6 Tiered KV \texttt{Ping-Pong Prefetch} and 4/4 Native Vision (BF16) on one persistent server.
+On the 250.00~W 24~GB RTX~3090 (28,792 continuous 1-Hz NVML samples across long-context and multi-serve sweeps, 0 breaches, 0 prod Xids), \texttt{MIH1 Base + TQT-KV4} with the warp-0 \texttt{LSA-32 $\pm 1$} halo locks 3/3 adversarial boundary-straddling needles ($\texttt{pos}\bmod 64 \in \{48, 50, 52\}$) up to a verified physical limit of 3.00M tokens (3,000,022, \texttt{yarn 12x}) in 100\% pure VRAM ($2{,}649.5\text{ tok/s}$ prefill, $307.80\text{ tok/s}$ decode, 23,590~MiB peak, 538~MiB free; clean \texttt{VRAM\_OOM} at 3.25M), while scaling multi-concurrency to 524.59~agg at $C=40$ and 643.11~sum at $C=24$.
+
+\begin{table}[t]
+\centering
+\caption{Four-tier consumer silicon summary on Qwen4-35B-A3B under strict NVML power and zero-swap envelopes (\texttt{DFlash2 K=8/4} + native \texttt{VXDF}, $\texttt{max\_tokens}=131{,}072$, honest Novel vs.\ Edit decode split).}
+\label{tab:four_tier_silicon}
+\small
+\begin{fittable}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Hardware Tier & Power / Swap Cap & Novel / Edit (\texttt{tok/s}) & Pure-VRAM / Local Ctx & RealBench & Vision, Multi-Serve \& CoW \\
+\midrule
+RTX 3090 24~GB & 250.00~W (0 Xids) & 405.0 / 1,330.5 & \textbf{3.00M} (3/3; 3.25M OOM) & 40/41 (97.6\%) & 567.2/685.4 @ $C=40$; 4/4 Vision \\
+Laptop RTX 4090 16~GB & 80.00~W (0 WDDM) & 251.2 / 716.7--1,071.5 & \textbf{1.25M} KV ($8\times 32\text{K}$/$4\times 96\text{K}$) & 38/41 (92.7\%) & 468.6/316.9 steady; 4/4 Vision \\
+16~GB Mac Mini M4 & 0 OS swap-outs & 36.1--52.7 / \textbf{71.8}--113.6 & \textbf{512K} Base / \textbf{256K} \texttt{RES2} & 80\% A / 0\% lp (40/41 SC) & 71.4 $C=2$ CoW; 3.55$\times$ SRPF \\
+RTX 2060 12~GB & 125.00~W (0 swap) & 70--103.5 (1.90$\times$ GGUF) & \textbf{250K} (3/3 needles) & 29/31 stand-in & 4/4 Vision (951~MiB free) \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Negative Results: Residual Rotation Falsification and Causal Routing Dissociation}
+\label{sec:negative_results}
+
+\paragraph{Falsification of Incoherent Residual Rotations (Arms \texttt{H1}--\texttt{H5}).}
+To test whether heavy-tailed residual outliers capped \texttt{Mih v4.5-RES4} at 94.90\% Stage-1 Top-1, we evaluated five 40-layer incoherent transform arms applying block-64 Walsh-Hadamard ($H_{64}$) and two-sided randomized Hadamard (\texttt{RHT64}: $(D_{s_L} H_{64}) W (H_{64} D_{s_R})$) rotations across 3-bit and 4-bit residual planes within an 11.72~GiB Base VRAM cap (Table~\ref{tab:h64_falsification}).
+All five arms failed to beat raw residuals: raw \texttt{RES3-LM} (32.015~dB) matched $H_{64}$ (32.000~dB) and raw \texttt{RES4-LM} (37.672~dB) matched $H_{64}$ (37.671~dB) and \texttt{RHT64} (37.682~dB) within $0.01\text{ dB}$, while every rotated arm regressed Stage-1 Top-1 ($94.90\% \to 93.77\text{--}94.36\%$), regressed Vision KL ($0.139 \to 0.173\text{--}0.268$), and slowed \texttt{RHT64} decode $1.5\times$.
+Moreover, on \texttt{H5}, a 1-ULP FP32$\to$BF16 batch-order rounding shift inside \texttt{inv\_twosided\_rht64} moved WT2 PPL by 0.0164 ($9.5588 \to 9.5752$).
+Two conclusions follow: (1) residuals $r = W - W_{\text{base}}$ after the Hadamard-rotated trellis base are already i.i.d.\ Gaussian at the theoretical Lloyd-Max bound; and (2) remaining high-entropy WT2 Top-1 divergence arises from discrete Top-8 MoE router tie-flips compounding across 40 layers (Code/Math Top-1 already sits at 98.1--99.6\%).
+
+\begin{table}[t]
+\centering
+\caption{Decisive falsification of incoherent residual rotations ($H_{64}$ and two-sided \texttt{RHT64}) across all 40 layers of Qwen4-35B-A3B (Base VRAM $\le 11.72\text{ GiB}$, 0 NF scales). All five rotated arms underperform raw Lloyd-Max residuals.}
+\label{tab:h64_falsification}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lllrrrrrl@{}}
+\toprule
+ID & Configuration & Transform & Pack GiB & WT2 PPL & Stage1 KL & Top-1 & Vision KL & SQNR (Outcome) \\
+\midrule
+Ref & \texttt{Mih v4.5-RES4} (raw) & None (raw) & 27.66 & --- & \textbf{0.0229} & \textbf{94.90\%} & \textbf{0.1390} & 37.672 dB (Ref) \\
+H1 & \texttt{mih46\_h64\_res3\_unw} & $H_{64}$ ($b=3$) & 23.91 & 9.6538 & 0.0271 & 93.77\% & 0.1731 & 32.000 dB (regressed) \\
+H2 & \texttt{mih46\_h64\_res3\_d10} & $H_{64}$ ($b=3$) & 23.91 & 9.6723 & 0.0254 & 94.16\% & 0.2684 & 30.831 dB (regressed) \\
+H3 & \texttt{mih46\_h64\_res4\_unw} & $H_{64}$ ($b=4$) & 27.66 & 9.7167 & 0.0237 & 94.26\% & 0.1772 & 37.671 dB (regressed) \\
+H4 & \texttt{mih46\_twosided\_res3} & \texttt{RHT64} ($b=3$) & 23.91 & 9.6473 & 0.0248 & 94.03\% & 0.1772 & 30.849 dB (regressed) \\
+H5 & \texttt{mih46\_twosided\_res4} & \texttt{RHT64} ($b=4$) & 27.66 & 9.5588 & 0.0251 & 94.36\% & 0.1997 & 37.682 dB (regressed) \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{Causal Necessity vs.\ Placebo Separation in MoE Routing.}
+Across 80 disjoint coding, math, and logic tasks on one persistent \texttt{Mih-4.1 Daily} server (250.00~W RTX~3090), suppressing 128 intersecting routing experts by $-3.00$ (\texttt{N1}) collapsed coding accuracy ($35/40 \to 23/40$; overall $73/80 \to 60/80$, exact McNemar $p=0.00443$) and induced a $6.73\times$ wall-clock explosion relative to a matched $-3.00$ random-expert knockout (\texttt{N2}, $4{,}689.5\text{ s}$ vs.\ $697.1\text{ s}$, Wilcoxon $p < 10^{-12}$).
+Conversely, additive $+0.30$ boosting (\texttt{P1}, 77/80) did not separate from a random $+0.30$ placebo (\texttt{R1}, 76/80, McNemar $p=1.0$).
+We therefore restrict the 128-expert circuit strictly to VRAM/precision residency pinning rather than default logit boosting.
+Cross-pack routing alignment between \texttt{Mih-4.1 Daily} and \texttt{Mih-4.1 Pro} reaches cosine $0.9916$ (\texttt{L19}: $0.9933$), enabling zero-shot transfer of a \texttt{Daily}-calibrated QSA LoRA (\texttt{hh\_pi:1.0}) onto \texttt{MIH1 Base} with zero retraining: holding exact 32/35 (91.4\%) accuracy while cutting tokens by 62.7\% and wall-clock time by 76.4\% ($4.24\times$ faster).
+
+% ==============================================================================
+\section{Related Work and Prior-Art Attribution}
+\label{sec:related}
+% ==============================================================================
+
+TQT and \texttt{MIH1} stand directly on open algorithmic, formal-verification, and serving advances; we attribute every borrowed primitive explicitly.
+
+\paragraph{Trellis and Vector Quantization.}
+QTIP~\cite{qtip2024} introduced computed-codebook trellis quantization (\texttt{3INST}/\texttt{1MAD}) that eliminates large lookup tables from GPU shared memory, building on incoherence processing from QuIP\#~\cite{tseng2024quip}.
+tqLLM~\cite{tqllm2026} (alongside TQV-12/TQT) introduced the 4-bit TQT block layout and \texttt{c2} bit-mixing constants that our register-decoded base directly extends with finite-scale clamping (\texttt{TQT-CLAMP-1}), progressive Gaussian Lloyd-Max residual planes (\texttt{RES1}--\texttt{RES4-LM}), and full-BF16 spine + vision-encoder preservation.
+Our rare-expert multi-domain activation calibration adapts activation-aware weight scaling from AWQ~\cite{lin2024awq} to sparse 256-expert MoE routing where rare tool-calling experts otherwise starve during uniform calibration.
+
+\paragraph{KV-Cache Compression and Sparse Attention.}
+Online 64-token open-block trellis KV sealing and per-block mean centering in \texttt{TQT-KV} follow SealKV~\cite{sealkv2026}, while our lossless 64-token FP16 prefix sink follows StreamingLLM~\cite{streamingllm2024}.
+Our contribution is deferred commit-on-advance sealing (curing speculative rollback corruption across CUDA and Apple Metal) together with the zero-VRAM warp-0 \texttt{LSA-32 $\pm 1$} neighbor-page halo.
+
+\paragraph{Formal Kernel Verification, Production Benchmarking, and Open Serving Baselines.}
+Our Lean~4.36.0 specification and proof architecture draws directly from TensorLean~\cite{tensorlean2026}, extending formal verification to register-decoded trellis dequantization, Walsh-Hadamard orthogonality ($H \cdot H = 128 I$), and fused-GEMV duality with zero \texttt{sorry} and standard axioms only.
+Independently, \texttt{FastKernels}~\cite{oliaro2026fastkernels} demonstrates across 384 production tasks that isolated kernel microbenchmark wins ($1.6\times\text{--}6.6\times$) frequently shrink or invert ($\le 1.25\times$, with only 20\% drop-in correctness) inside full-model serving, directly corroborating our Apple M4 cold-DRAM streaming ablation where a 64~KiB LUT beat ALU $1.52\times$ in L2 yet regressed $-21\%$ to $-38\%$ end-to-end.
+End-to-end runtime evaluation builds on open serving infrastructure including Strata~\cite{strata}, \texttt{llama.cpp/ggml}~\cite{llamacpp}, BasinKV~\cite{basinkv}, and PagedAttention in vLLM~\cite{vllm2023}, while our frozen-weight Suite~B rule-distillation comparisons use zero-leakage S-Code~\cite{scode2026}.
+
+% ==============================================================================
+\section{Comprehensive Negative Results and Limitations}
+\label{sec:neg_limits}
+% ==============================================================================
+
+Reporting falsifications alongside wins prevents redundant sweeps and defines the real operating envelope of sub-3-bit MoE codecs.
+
+\paragraph{Verified Negative Results.}
+\begin{enumerate}
+ \item \emph{Incoherent Residual Rotations ($H_{64}$ and \texttt{RHT64}):} As detailed in Table~\ref{tab:h64_falsification}, rotating residual planes produced $+0.00\text{ dB}$ SQNR gain ($32.000\text{ vs.\ }32.015\text{ dB}$ on \texttt{RES3-LM}; $37.671\text{--}37.682\text{ vs.\ }37.672\text{ dB}$ on \texttt{RES4-LM}) while regressing Stage-1 Top-1 ($94.90\% \to 93.77\text{--}94.36\%$), Vision KL ($0.139 \to 0.173\text{--}0.268$), and decode speed ($1.5\times$ slower on \texttt{RHT64}). Because base-trellis residuals are already i.i.d.\ Gaussian, extra transforms add only FP32/BF16 rounding noise.
+ \item \emph{3-Bit Sealed KV vs.\ Unsealed 4-Bit KV:} On full 40-layer Qwen4-35B-A3B, adding 64-token SealKV centering to 4-bit \texttt{TQT-KV4} cut compounding logit KL by $1.72\times$ ($0.2315 \to 0.1349$) and lifted Top-1 by $+4.30\text{ pp}$ ($90.23\% \to 94.53\%$), whereas sealed 3-bit \texttt{sealkv\_b32\_tqt\_kv3} (3.625~bpw) failed to beat unsealed 4-bit \texttt{TQT-KV4} end-to-end ($0.2575$ vs.\ $0.2315$ KL).
+ \item \textbf{In-Trunk Block-Diffusion Adaptation:} Fine-tuning QSA block-diffusion LoRAs inside Qwen4-35B-A3B lowered masked cross-entropy ($8.8624 \to 5.7519$) yet left 1-step self Top-1 frozen at $12.50\%$, regressed $K=4$ acceptance ($17.19\% \to 14.06\%$), and degraded causal prefix Top-1 fidelity to $85.63\%$. Parallel drafting requires a decoupled external drafter (\texttt{DFlash2} or \texttt{Vortex-D}).
+ \item \textbf{Residual-Based Mixed-Rate Rebalancing and Blind Routing Boosts:} Per-expert mixed-rate bit reallocation (\texttt{rebalance.py}) degraded 40-layer exact KL ($0.2408$ vs.\ $0.1798$ uniform AWQ at 2.625~bpw, Suite~C 1/15). Likewise, blind additive $+0.30$ boosting of the 128 intersecting experts did not separate from a random $+0.30$ placebo ($p=1.0$ on 80 tasks); we restrict circuit awareness strictly to VRAM pinning.
+\end{enumerate}
+
+\paragraph{Scope Boundaries and Limitations.}
+\begin{itemize}
+ \item \textbf{Giant-Model Pilot Scope:} 321B GLM-5.3, 552B DeepSeek-V4.1, and 1.1T Ergo measurements in Table~\ref{tab:universal_scaling} remain 4-layer pilots (10/10 verification gates passed); multi-layer production encoding is ongoing (7/42L GLM-5.3, 5/40L DeepSeek-V4.1 synced).
+ \item \textbf{Device-Specific KV and Context Ceilings:} On 16~GB Ada at 256K ($1\times$ RoPE), \texttt{tqt\_kv4} flipped one digit inside \texttt{BETA\_KEY} (2/3), so 256K uses \texttt{q4\_0 --kv-grow} (3/3 exact) while 512K and 989K pass 3/3 on \texttt{tqt\_kv4}. On 16~GB Apple M4, \texttt{UD-IQ2\_XXS} spills layers at 512K, whereas native \texttt{MIH1 Base} with scratch-buffer fixes fits 512K completely in pure Metal at 0 swaps.
+ \item \textbf{Formal Verification Scope:} Lean~4.36.0 machine-checks mathematical specifications (decode, finite clamp, orthogonality, fused-GEMV duality). Equivalence to compiled CUDA/Metal binaries is checked empirically via differential transliteration and silicon parity suites, not by a verified compiler.
+ \item \textbf{Verified Physical Saturation Walls:} Single-session pure-VRAM walls are explicitly measured rather than extrapolated: 3.00M on 24~GB RTX~3090 (clean \texttt{VRAM\_OOM} at 3.25M; $C=40$ active sessions, \texttt{VRAM\_OOM} at $C=48$), 512K strict 40/40L pure-VRAM on 16~GB Laptop RTX~4090 (extending to 1.25M pure-VRAM-KV and $C=32$ with 0 WDDM via mapped Base layers; $5\times$ YaRN over-scaling sensitivity noted at 1.15M), and 512K pure-Metal on 16~GB Mac Mini M4 with Native \texttt{MIH1} Base ($-89.9\%$ Metal scratch fix, exact OOM at 576K; or 256K pure-Metal with 512~MiB \texttt{RES2-LM} at 0 swaps; \texttt{--fit 512} stretches to 768K at 0 swaps).
+\end{itemize}
+
+% ==============================================================================
+\section{Conclusion and Reproducibility}
+\label{sec:conclusion}
+% ==============================================================================
+
+\texttt{MIH1} and \texttt{TQT} demonstrate that table-free register-decoded trellis quantization with untouched BF16 spines/vision towers and progressive Gaussian Lloyd-Max residuals preserves 94.4--97.2\% of Exact 60~GiB BF16 RealBench accuracy in 7.97--11.72~GiB of Base VRAM, scales invariantly across $31.4\times$ model size (35B to 1.1T within $0.01\text{ dB}$), and admits full mechanized specification proofs in Lean~4.36.0 with zero \texttt{sorry}.
+Paired with deferred-commit \texttt{SealKV B=64}, warp-0 \texttt{LSA-32 $\pm 1$} halos, and \texttt{DFlash2 K=8} inside Haro Engine, single 12--24~GB consumer GPUs and 16~GB Apple Silicon desktops serve 250K--3.00M contexts, Native Vision (BF16), and 38--40/41 agentic workloads under strict 1-Hz power and zero-swap envelopes.
+
+\noindent\textbf{Open-Source Availability.}
+All \texttt{TQT-c2} and \texttt{TQT-KV} CUDA/Metal kernels, the \texttt{tqt} Python package, CPU test suites, and all 24 Lean~4.36.0 theorems and verification transcripts are publicly available under Apache-2.0 at \url{https://github.com/MuThetaLabs/mih}.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

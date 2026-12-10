@@ -1,0 +1,68 @@
+\begin{thebibliography}{10}
+
+\bibitem{cai2024pyramidkv}
+Zefan Cai, Yichi Zhang, Bofei Gao, Yuliang Liu, Tianyu Liu, Keming Lu, Wayne
+  Xiong, Yue Dong, Baobao Chang, Junjie Hu, and Wen Xiao.
+\newblock {PyramidKV}: Dynamic {KV} cache compression based on pyramidal
+  information funneling.
+\newblock {\em arXiv preprint arXiv:2406.02069}, 2024.
+
+\bibitem{kerbl2023gaussiansplatting}
+Bernhard Kerbl, Georgios Kopanas, Thomas Leimk{\"u}hler, and George Drettakis.
+\newblock 3d gaussian splatting for real-time radiance field rendering.
+\newblock {\em ACM Transactions on Graphics (SIGGRAPH)}, 42(4), 2023.
+
+\bibitem{kwon2023vllm}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph~E. Gonzalez, Hao Zhang, and Ion Stoica.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In {\em Symposium on Operating Systems Principles (SOSP)}, 2023.
+
+\bibitem{li2024snapkv}
+Yuhong Li, Yingbing Huang, Bowen Yang, Bharat Venkitesh, Acyr Locatelli,
+  Hanchen Ye, Tianle Cai, Patrick Lewis, and Deming Chen.
+\newblock {SnapKV}: {LLM} knows what you are looking for before generation.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+
+\bibitem{liu2024kivi}
+Zirui Liu, Jiayi Yuan, Hongye Jin, Shaochen Zhong, Zhaozhuo Xu, Vladimir
+  Braverman, Beidi Chen, and Xia Hu.
+\newblock {KIVI}: A tuning-free asymmetric 2bit quantization for {KV} cache.
+\newblock In {\em International Conference on Machine Learning (ICML)}, 2024.
+
+\bibitem{mao2026kvbytepack}
+Yu~Mao.
+\newblock {KVBytePack}: Diagnosing byte-level prompt-cache breaks and modeling
+  byte-exact {KV}-cache compression.
+\newblock {\em arXiv preprint arXiv:2612.14019}, 2026.
+
+\bibitem{streamingllm2024}
+Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
+\newblock Efficient streaming language models with attention sinks.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{sealkv2026}
+Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
+\newblock {SealKV}: Online trellis-coded {KV}-cache compression with open-block
+  sealing.
+\newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
+
+\bibitem{zhang2026authoritykv}
+Xingjian Zhang.
+\newblock {AuthorityKV}: Preventing authority reversals in {KV}-cache
+  compression.
+\newblock {\em arXiv preprint arXiv:2612.14376}, 2026.
+
+\bibitem{zhang2023h2o}
+Zhenyu Zhang, Ying Sheng, Tianyi Zhou, Tianlong Chen, Lianmin Zheng, Ruisi Cai,
+  Zhao Song, Yuandong Tian, Christopher R{\'e}, Clark Barrett, Zhangyang Wang,
+  and Beidi Chen.
+\newblock {H2O}: Heavy-hitter oracle for efficient generative inference of
+  large language models.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2023.
+
+\end{thebibliography}

@@ -1,0 +1,82 @@
+\begin{thebibliography}{10}
+
+\bibitem{balestriero2026jepa}
+Randall Balestriero and Yann LeCun.
+\newblock Theoretical bounds and identifiability of joint-embedding predictive
+  architectures, 2026.
+\newblock arXiv:2610.39302.
+
+\bibitem{fedus2022switch}
+William Fedus, Barret Zoph, and Noam Shazeer.
+\newblock Switch transformers: Scaling to trillion parameter models with simple
+  and efficient sparsity.
+\newblock {\em Journal of Machine Learning Research (JMLR)}, 23(120):1--39,
+  2022.
+
+\bibitem{hinton2015distilling}
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean.
+\newblock Distilling the knowledge in a neural network, 2015.
+\newblock arXiv:1503.02531.
+
+\bibitem{hu2022lora}
+Edward~J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean
+  Wang, Lu~Wang, and Weizhu Chen.
+\newblock {LoRA}: Low-rank adaptation of large language models.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2022.
+
+\bibitem{huh2024platonic}
+Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip Isola.
+\newblock The platonic representation hypothesis.
+\newblock In {\em Proceedings of the International Conference on Machine
+  Learning (ICML)}, 2024.
+
+\bibitem{jiang2024mixtral}
+Albert~Q. Jiang, Alexandre Sablayrolles, Antoine Roux, Arthur Mensch, Blanche
+  Savary, Chris Bamford, Devendra~Singh Chaplot, Diego de~las Casas, Emma~Bou
+  Hanna, Florian Bressand, Gianna Lengyel, Guillaume Bour, Guillaume Lample,
+  L{\'e}lio~Renard Lavaud, Lucile Saulnier, Marie-Anne Lachaux, Pierre Stock,
+  Sandeep Subramanian, Sophia Yang, Szymon Antoniak, Teven~Le Scao,
+  Th{\'e}ophile Gervet, Thibaut Lavril, Thomas Wang, Timoth{\'e}e Lacroix, and
+  William~El Sayed.
+\newblock Mixtral of experts, 2024.
+\newblock arXiv:2401.04088.
+
+\bibitem{kornblith2019cka}
+Simon Kornblith, Mohammad Norouzi, Honglak Lee, and Geoffrey Hinton.
+\newblock Similarity of neural network representations revisited.
+\newblock In {\em Proceedings of the International Conference on Machine
+  Learning (ICML)}, 2019.
+
+\bibitem{liu2024boft}
+Weiyang Liu, Zeju Qiu, Yao Feng, Yuliang Xiu, Yuxuan Xue, Longhui Yu, Haiwen
+  Feng, Zhen Liu, Juyeon Heo, Songyou Peng, Yandong Wen, Michael~J. Black,
+  Adrian Weller, and Bernhard Sch{\"o}lkopf.
+\newblock Parameter-efficient orthogonal finetuning via butterfly
+  factorization.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{llamacpp}
+{llama.cpp Contributors}.
+\newblock llama.cpp and ggml: Open-source {LLM} inference library, 2024.
+\newblock MIT License.
+
+\bibitem{qiu2023oft}
+Zeju Qiu, Weiyang Liu, Haiwen Feng, Yuxuan Xue, Yao Feng, Zhen Liu, Dan Zhang,
+  Adrian Weller, and Bernhard Sch{\"o}lkopf.
+\newblock Controlling text-to-image diffusion by orthogonal finetuning.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2023.
+
+\bibitem{schonemann1966procrustes}
+Peter~H. Sch{\"o}nemann.
+\newblock A generalized solution of the orthogonal procrustes problem.
+\newblock {\em Psychometrika}, 31(1):1--10, 1966.
+
+\bibitem{strata}
+{Strata Contributors}.
+\newblock Strata: Open-source {MoE} serving engine, 2025.
+\newblock MIT License.
+
+\end{thebibliography}

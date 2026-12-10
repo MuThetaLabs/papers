@@ -1,0 +1,51 @@
+\begin{thebibliography}{1}
+
+\bibitem{cai2024medusa}
+Tianle Cai, Yuhong Li, Zhengyang Geng, Hongwu Peng, Jason~D. Lee, Deming Chen,
+  and Tri Dao.
+\newblock Medusa: Simple {LLM} inference acceleration framework with multiple
+  decoding heads.
+\newblock In {\em International Conference on Machine Learning (ICML)}, 2024.
+
+\bibitem{chen2026hidraft}
+Po-Shen Chen, Brian~J. Chan, Chi-Chih Chang, Yahya Emara, Hen-Hsen Huang,
+  Mohamed Abdelfattah, and Kai-Chiang Wu.
+\newblock {HiDraft}: Long context speculative decoding with hierarchical
+  drafter {KV}.
+\newblock {\em arXiv preprint arXiv:2612.14420}, 2026.
+
+\bibitem{leviathan2023speculative}
+Yaniv Leviathan, Matan Kalman, and Yossi Matias.
+\newblock Fast inference from transformers via speculative decoding.
+\newblock In {\em International Conference on Machine Learning (ICML)}, 2023.
+
+\bibitem{li2024eagle}
+Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang.
+\newblock {EAGLE}: Speculative sampling requires rethinking feature
+  uncertainty.
+\newblock In {\em International Conference on Machine Learning (ICML)}, 2024.
+
+\bibitem{dflash2026}
+{RadixArk Contributors}.
+\newblock {DFlash2}: Parallel block-diffusion speculative drafting.
+\newblock Open-source model and reference specification, 2026.
+
+\bibitem{urumbekov2026flashgdn2}
+Aman Urumbekov.
+\newblock {Flash-GDN2} ({Part~1}): Fast and spectrally bounded gated
+  {DeltaNet}-2 on {Blackwell}.
+\newblock {\em arXiv preprint arXiv:2612.14177}, 2026.
+
+\bibitem{xiao2026loopseer}
+Muhan Xiao and Shijian Li.
+\newblock {LoopSeer}: Budgeted forest verification for looped
+  mixture-of-experts language models.
+\newblock {\em arXiv preprint arXiv:2612.10513}, 2026.
+
+\bibitem{yang2024gated}
+Songlin Yang, Jan Kautz, and Ali Hatamizadeh.
+\newblock Gated delta networks: Improving mamba2 with delta rule.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2025.
+
+\end{thebibliography}

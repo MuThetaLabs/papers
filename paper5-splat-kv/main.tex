@@ -1,0 +1,421 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\emergencystretch=3em
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{proposition}{Proposition}
+
+\title{Splat-KV: Training-Free Long-Context KV Cache Compression via Analytical Gaussian Moment-Generating Functions and Salient Point-Splat Hybrids}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Long-context Transformer inference is dominated by Key--Value (KV) cache memory traffic.
+Existing training-free compression methods either evict tokens permanently---destroying out-of-window passkeys---or merge keys via mean pooling, which collapses within-cluster dispersion and underestimates softmax tails by Jensen's inequality.
+We introduce Splat-KV, a training-free, parameter-free framework inspired by 3D Gaussian Splatting that stores cold KV clusters as diagonal anisotropic Gaussian splats and evaluates closed-form expected attention logits via the analytical Gaussian Moment-Generating Function (MGF).
+On Qwen3-8B at 8K context, clustered diagonal MGF cuts end-to-end perplexity nearly in half relative to uniform pooling (5.52 to 2.83 at $4\times$ compression).
+Pairing zero-query-peeking global novelty--norm salient point-splats with $16\times$ Gaussian background splats scales cleanly across long contexts up to 64K on two architectures: on dense Qwen3-8B, analytical MGF delivers a constant $+60\text{ pp}$ causal needle-recall lift at every tested length (85.0\% vs.\ 25.0\% with uniform pooling), cutting 64K GPU KV cache by 80.1\% and saving 7.49~GiB peak VRAM, while hybrid Qwen4-35B-A3B achieves 95.0\% recall.
+Finally, explicit negative controls show that un-augmented high-ratio splatting and local-outlier salience scoring collapse exact passkey recall.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Serving modern long-context language models on consumer GPUs and unified-memory workstations turns KV cache capacity and memory bandwidth into the primary bottleneck well before compute saturation.
+While low-bit weight codecs and KV quantization (such as 4-bit block-sealed KV caches~\cite{sealkv2026} and Tiered KV Paging with Ping-Pong Prefetch) shrink per-token bytes significantly, compressing the \emph{number of effective cold KV entries} orthogonal to bit-width quantization multiplies capacity further across long multi-document prompts and multi-session servers.
+
+Two classical families of training-free token compression exhibit complementary structural flaws:
+\begin{itemize}
+ \item \textbf{Token eviction} (e.g., attention-sink windows~\cite{streamingllm2024} or heavy-hitter pruning~\cite{zhang2023h2o,li2024snapkv}) discards non-selected tokens permanently. If a downstream query asks for a rare low-attention passkey or identifier inserted at prefill time, evicted information is irrecoverable.
+ \item \textbf{Mean pooling / centroid merging} preserves mass from all tokens by replacing each block or cluster $C_c$ with its mean key $\mu_c = \frac{1}{|C_c|} \sum_{i \in C_c} k_i$ and mean value $\bar{v}_c$. However, by Jensen's inequality on the strictly convex exponential function, $\exp(q^\top \mu_c / \sqrt{d}) < \frac{1}{|C_c|} \sum_{i \in C_c} \exp(q^\top k_i / \sqrt{d})$ whenever keys within $C_c$ have non-zero variance along $q$. Mean pooling systematically suppresses high-dispersion clusters, blunting softmax sharpness and washing out rare retrieval signals.
+\end{itemize}
+
+Drawing inspiration from 3D Gaussian Splatting~\cite{kerbl2023gaussiansplatting}, where a scene is rendered by projecting anisotropic Gaussian primitives rather than uniform voxels, we propose Splat-KV.
+Each compressed cluster of cold KV tokens is stored as a Gaussian splat parameterized by its centroid $\mu_c$, diagonal anisotropic variance $\Sigma_c = \text{diag}(\sigma_c^2)$, value centroid $\bar{v}_c$, and token mass $|C_c|$.
+At attention time, the expected unnormalized attention weight over the cluster is evaluated in closed form via the Gaussian Moment-Generating Function (MGF) with zero training and zero learned parameters.
+For high-precision long-context retrieval under aggressive compression, we separate cold KV memory into two zero-query-peeking primitives: a sparse set of Salient Point-Splats (single-token zero-variance splats selected solely from global key novelty and norm during prefill) embedded inside a background field of Gaussian Background Splats.
+
+Our study makes four empirically verified contributions across dense full-attention \texttt{Qwen3-8B} and hybrid linear-recurrent + sparse-attention \texttt{Qwen4-35B-A3B} (Section~\ref{sec:results}, Figures~\ref{fig:splatkv_scaling} and~\ref{fig:splatkv_vram}):
+\begin{enumerate}
+ \item \textbf{Closed-Form Gaussian MGF Attention:} We derive the analytical log-space MGF logit correction $\log |C_c| + \frac{1}{2d} q^\top \Sigma_c q$, showing how a single diagonal variance vector recovers the Jensen gap missed by mean pooling without training or query peeking.
+ \item \textbf{Single-Layer and End-to-End Fidelity Gains:} Vectorized 2-means cosine clustering paired with diagonal MGF consistently improves attention fidelity and cuts end-to-end 8K perplexity relative to uniform and clustered mean pooling, while 3DGS-inspired adaptive variance splitting further improves high-ratio Top-1 agreement.
+ \item \textbf{Dual-Architecture Long-Context Scaling:} Combining zero-query-peeking global novelty--norm salient point-splats with $16\times$ Gaussian background splats delivers a constant $+60\text{ pp}$ causal recall gain across 8K--64K on dense \texttt{Qwen3-8B} (Figure~\ref{fig:splatkv_scaling}a) with an 80.1\% GPU KV reduction (Figure~\ref{fig:splatkv_vram}), while cleanly contrasting dense full attention against hybrid linear-recurrent \texttt{Qwen4-35B-A3B} (Figure~\ref{fig:splatkv_scaling}b).
+ \item \textbf{Explicit Failure Ablations and Scope Boundaries:} We document two concrete failure modes: pure $16\times$ compression without salient point-splats loses exact passkey recall, and replacing global novelty--norm salience with local-window outlier scoring collapses needle retrieval to zero.
+\end{enumerate}
+
+% ==============================================================================
+\section{Method: Analytical Gaussian MGF Attention and Salient Point-Splat Hybrids}
+\label{sec:method}
+% ==============================================================================
+
+\subsection{Exact Softmax Attention Under a Gaussian Cluster Prior}
+\label{sec:mgf_derivation}
+
+Consider a single attention head of dimension $d$ attending from a query vector $q \in \mathbb{R}^d$ over a sequence of key--value pairs $\{(k_i, v_i)\}_{i=1}^{L}$.
+Following standard sink-plus-window partitioning~\cite{streamingllm2024}, we preserve the initial attention-sink tokens and the most recent local sliding window in exact uncompressed form, and partition the remaining cold prefix $\mathcal{C}_{\text{cold}}$ ($L_{\text{cold}}$ tokens) into $M \ll L_{\text{cold}}$ disjoint clusters $\{C_1, \dots, C_M\}$ with compression ratio $R = L_{\text{cold}} / M$.
+
+For each cluster $C_c$ of cardinality $n_c = |C_c|$, exact unnormalized attention mass contributed by the cluster is $Z_c(q) = \sum_{i \in C_c} \exp(q^\top k_i / \sqrt{d})$.
+Mean pooling replaces every $k_i \in C_c$ with the cluster mean $\mu_c = \frac{1}{n_c} \sum_{i \in C_c} k_i$, approximating $Z_c(q) \approx n_c \exp(q^\top \mu_c / \sqrt{d})$.
+By Jensen's inequality, this strictly underestimates $Z_c(q)$ whenever $k_i$ exhibits non-zero spread along $q$.
+
+\begin{proposition}[Analytical Gaussian Splat Attention]
+\label{prop:mgf}
+Model the keys within cluster $C_c$ as samples from a multivariate Gaussian $k \sim \mathcal{N}(\mu_c, \Sigma_c)$ with empirical mean $\mu_c \in \mathbb{R}^d$ and covariance $\Sigma_c \in \mathbb{R}^{d \times d}$.
+Then the expected unnormalized attention weight contributed by $C_c$ has the exact closed-form Moment-Generating Function (MGF) evaluation:
+\[
+\mathbb{E}_{k \sim \mathcal{N}(\mu_c, \Sigma_c)}\!\left[\exp\!\left(\frac{q^\top k}{\sqrt{d}}\right)\right]
+= \exp\!\left(\frac{q^\top \mu_c}{\sqrt{d}} + \frac{1}{2d}\, q^\top \Sigma_c\, q\right).
+\]
+Multiplying by cluster cardinality $n_c = |C_c|$ yields the exact log-space splat attention logit:
+\[
+\tilde{s}_c(q) = \frac{q^\top \mu_c}{\sqrt{d}} + \frac{1}{2d}\, q^\top \Sigma_c\, q + \log |C_c|.
+\]
+\end{proposition}
+
+\paragraph{Diagonal Anisotropic Parameterization and Storage Accounting.}
+Storing a full $d \times d$ covariance matrix per cluster would defeat compression.
+Instead, \texttt{Splat-KV} stores the per-channel empirical variance vector $\sigma_c^2 = \frac{1}{n_c} \sum_{i \in C_c} (k_i - \mu_c)^{\odot 2} \in \mathbb{R}_{\ge 0}^d$ (diagonal anisotropic covariance $\Sigma_c = \text{diag}(\sigma_c^2)$).
+Evaluating the quadratic variance term reduces to a single inner product $(q^{\odot 2})^\top \sigma_c^2 / (2d)$---one extra vector dot product alongside $q^\top \mu_c$---requiring zero matrix inversions and zero learned parameters.
+Because each Gaussian splat stores three $d$-vectors $(\mu_c, \sigma_c^2, \bar{v}_c)$ plus scalar $\log n_c$ versus two $d$-vectors $(k_i, v_i)$ for an uncompressed token, an $R\times$ cold-token compression factor occupies $\approx 1.5 / R$ of the original cold-KV bytes (we report exact measured \texttt{effective\_kv\_mem\_pct} including exact sink, local window, salient point-splats, and diagonal variances in every table).
+To prevent pathological outlier variance spikes from over-inflating logits, we also evaluate James--Stein variance shrinkage (\texttt{Clustered MGF + Stein}) and mild variance clamping in end-to-end decoding.
+
+\subsection{Vectorized 2-Means Cosine Clustering and 3DGS Adaptive Splitting}
+\label{sec:clustering}
+
+Contiguous temporal blocks (\texttt{Uniform Pool}) frequently mix semantically unrelated keys inside a single cluster, inflating $\sigma_c^2$ across bimodal directions where the Gaussian approximation is loose.
+To tighten unimodality within each splat without slow global $k$-means, \texttt{Splat-KV} groups cold keys via fast vectorized 2-means cosine clustering inside local macro-windows (\texttt{Clustered Splat-KV}), ensuring keys merged into the same splat share angular orientation.
+Inspired by adaptive density control in 3D Gaussian Splatting~\cite{kerbl2023gaussiansplatting}, we also evaluate 3DGS Adaptive-Split Splat-KV, which reallocates splat budget within a fixed total splat count by splitting the highest-variance clusters ($\text{tr}(\Sigma_c)$) and merging the tightest low-variance neighbors.
+
+\subsection{Zero-Query-Peeking Salient Point-Splat Hybrids}
+\label{sec:salient}
+
+Even with exact MGF attention, merging a unique high-entropy token (such as an arbitrary alphanumeric passkey \texttt{MRD-4829-QX} embedded deep inside a repetitive 8K haystack) with 15 background tokens unavoidably averages its \emph{value} vector $\bar{v}_c = \frac{1}{16}(v_{\text{needle}} + \sum_{j=1}^{15} v_j)$, diluting exact character recovery at $16\times$ compression.
+Crucially, realistic prefill-time compression must be strictly \textbf{zero-query-peeking}: the compressor cannot inspect future user questions when deciding which KV tokens to preserve.
+
+We therefore decompose the cold cache into a \textbf{Salient Point-Splat + Gaussian Background Hybrid}:
+\begin{enumerate}
+ \item \textbf{Global Novelty--Norm Salience Scoring (Zero Query Peeking):} During prefill, each cold key $k_i$ is scored solely against the global mean key $\bar{k}_{\text{global}}$ of its head via combined angular novelty and magnitude: tokens that deviate strongly from the repetitive background manifold (rare identifiers, passkeys, structural anchors) rank highest without consulting any downstream query.
+ \item \emph{Salient Point-Splats ($\Sigma = 0$, $n_c = 1$):} The top-$p\%$ highest-salience tokens ($p \in \{4\%, 8\%, 12\%\}$) are retained as exact single-token point-splats $(k_i, 0, v_i, 1)$, preserving exact unaveraged value vectors for rare facts.
+ \item \emph{Gaussian Background Splats ($16\times$ MGF):} The remaining $(1-p)\%$ cold tokens are compressed at $16\times$ into clustered anisotropic Gaussian splats using the analytical splat logit in Proposition~\ref{prop:mgf}.
+\end{enumerate}
+
+Crucially, why does the MGF background still matter once salient keys are kept exact?
+Softmax normalization couples \emph{every} key through the denominator $Z_{\text{total}}(q) = Z_{\text{salient}}(q) + Z_{\text{bg}}(q)$.
+If background clusters use mean pooling ($\Sigma_c = 0$), Jensen's inequality systematically miscalibrates $Z_{\text{bg}}(q)$ across layers, distorting intermediate residual streams and query projections $q^{(\ell)}$ at deeper layers before the retrieval head even fires.
+Our controlled salient-hybrid ablation directly isolates this causal effect by comparing identical 8\% salient point-splats paired with $16\times$ Uniform Pooling versus $16\times$ Gaussian \texttt{Splat-KV}.
+
+% ==============================================================================
+\section{Experimental Setup and Verification Protocol}
+\label{sec:setup}
+% ==============================================================================
+
+All experiments evaluate unmodified \texttt{Qwen/Qwen3-8B} (36 full-attention layers, 4K--64K) and \texttt{Qwen/Qwen4-35B-A3B} (hybrid 30 exact $O(1)$ GDN + 10 full-attention QSA layers, 8K--64K) in exact BF16 with zero training and zero fine-tuning.
+Table~\ref{tab:splatkv_cos_8k} through Table~\ref{tab:splatkv_qwen4_part_a2} compile five progressive studies:
+\begin{itemize}
+ \item \emph{Study~1 (4K Attention-Output Cosine, RTX~PRO~6000 Blackwell, 137.29~s):} Initial feasibility proof verifying closed-form MGF lift over uniform mean pooling at $16\times$ compression on 4K caches.
+ \item \emph{Study~2 (8K Clustered Anisotropic MGF Attention Cosine, RTX~PRO~6000 Blackwell, 109.79~s):} Isolates clustering ($\Sigma=0$), diagonal MGF ($\Sigma \neq 0$), and James--Stein shrinkage across $16\times$, $32\times$, and $64\times$ compression on 8K caches.
+ \item \emph{Study~3 (End-to-End 8K Perplexity, Top-1 \& 3-Depth Needle, NVIDIA A100-SXM4-40GB, 1,038.53~s):} Full multi-layer autoregressive evaluation over $L = 7{,}899$ total tokens ($7{,}579$ cold tokens, 320 exact sink+local tokens) across $4\times$, $8\times$, and $16\times$, measuring NLL/PPL relative to exact full-BF16 continuation, exact Top-1 token agreement, effective KV memory fraction (counting diagonal variances explicitly), and 3-depth 8K passkey recall (depths $10\%, 25\%, 50\%$).
+ \item \emph{Study~4 (Zero-Query-Peeking Salient Point-Splat Hybrid, NVIDIA A100-SXM4-40GB, 143.54~s):} Controlled causal ablation across 7 arms over the same 8K \texttt{Qwen3-8B} setup ($7{,}899$ total / $7{,}579$ cold tokens) expanded to a 5-depth Needle-in-a-Haystack suite spanning depths $\{10\%, 25\%, 50\%, 75\%, 90\%\}$ (\texttt{MRD-4829-QX}, \texttt{MRD-9173-KV}, \texttt{MRD-6042-ZN}, \texttt{MRD-3358-PL}, \texttt{MRD-7714-HY}).
+ \item \emph{Study~5 (Dual-Architecture 8K--64K Scaling, RTX~PRO~6000 Blackwell):} Part~A1 scales the controlled 5-arm ablation across 8K, 16K, 32K, and 64K (\texttt{yarn\_2x}) on dense 36-layer \texttt{Qwen3-8B} (457.8~s, \texttt{Arm0} 100.0\% Top-1), while Part~A2 scales the identical 5-arm protocol across 8K, 16K, 32K, and 64K (native RoPE) on hybrid \texttt{Qwen4-35B-A3B} (30 exact $O(1)$ GDN + 10 \texttt{Splat-KV} QSA layers, 650.5~s, \texttt{Arm0} parity passed).
+\end{itemize}
+
+% ==============================================================================
+\section{Empirical Results}
+\label{sec:results}
+% ==============================================================================
+
+\subsection{Single-Layer 4K/8K Attention Fidelity (Studies~1 and~2)}
+
+On 4K \texttt{Qwen3-8B} caches (Study~1), adding the analytical MGF term lifted $16\times$ cold-KV attention-output cosine from 0.8598 (Uniform Pool) to 0.8736 ($+0.0137$).
+Advancing to 8K caches with vectorized 2-means cosine clustering (Study~2, Table~\ref{tab:splatkv_cos_8k}) reveals an important synergy: on unclustered uniform blocks at $16\times$, MGF adds only $+0.00072$ ($0.85431 \to 0.85503$) because heterogeneous blocks violate unimodality, whereas once keys are cosine-clustered (\texttt{Clustered Pool}, 0.87943), activating the analytical $\frac{1}{2d} q^\top \Sigma_c q$ term delivers an additional $+0.01782$ pure MGF variance lift to 0.89725 ($+0.04294$ total over Uniform Pool).
+James--Stein shrinkage tracks closely at 0.89597, and Clustered MGF retains the lead at $32\times$ (0.86404) and $64\times$ (0.86124).
+
+\begin{table}[t]
+\centering
+\caption{Cold-KV attention-output cosine similarity vs.\ exact uncompressed FP16/BF16 KV on 8K \texttt{Qwen3-8B} caches (Study~2, RTX~PRO~6000 Blackwell, 109.79~s; Study~1 4K anchor at $16\times$: 0.8598 Uniform $\to$ 0.8736 MGF). At $16\times$, Clustered Anisotropic MGF achieves \textbf{0.89725} ($+0.04294$ over Uniform Pool, $+0.01782$ purely from the MGF variance term over Clustered Pool).}
+\label{tab:splatkv_cos_8k}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Ratio & Uniform Pool & Uniform MGF & Clustered Pool & \textbf{Clustered MGF} & MGF + Stein & Lift vs.\ Unif & Pure MGF Lift \\
+\midrule
+\textbf{$16\times$} & 0.85431 & 0.85503 & 0.87943 & \textbf{0.89725} & 0.89597 & \textbf{$+0.04294$} & \textbf{$+0.01782$} \\
+$32\times$ & 0.85326 & 0.85279 & 0.86291 & \textbf{0.86404} & 0.86388 & $+0.01078$ & $+0.00113$ \\
+$64\times$ & 0.85306 & 0.85171 & 0.86102 & \textbf{0.86124} & 0.86124 & $+0.00818$ & $+0.00022$ \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{End-to-End 8K Perplexity, Top-1 Agreement, and 3-Depth Needle Recall (Study~3)}
+
+Table~\ref{tab:splatkv_e2e_8k} reports full end-to-end 8K multi-layer decoding across $4\times$, $8\times$, and $16\times$ cold compression on \texttt{Qwen3-8B} (Study~3, A100-40GB, 1,038.53~s).
+Three empirical laws emerge cleanly:
+\begin{enumerate}
+ \item \emph{Large Zero-Training Perplexity and Top-1 Lift at $4\times$:} Replacing Uniform Mean Pooling (\texttt{Arm1}: NLL 1.7088, PPL 5.5221, Top-1 66.67\%) with Clustered Mean Pooling (\texttt{Arm2}: NLL 1.4315, PPL 4.1851, Top-1 68.75\%) cuts PPL by $-1.34$, and turning on the closed-form MGF variance term (\texttt{Arm3}: NLL 1.0388, PPL 2.8259, Top-1 78.12\%) cuts PPL by another $-1.36$ ($-2.70$ PPL total vs.\ Uniform) and raises Top-1 exact token match by $+11.45\text{ pp}$.
+ \item \emph{Only Pure-Compression Arm Recovering an 8K Passkey:} At $4\times$, both \texttt{Splat-KV} MGF arms (\texttt{Arm3} at depth 0.10 and \texttt{Arm4} at depth 0.25) recover exact 8K passkeys (1/3 = 33.3\%), whereas Uniform and Clustered mean pooling fail on all three depths (0/3 = 0.0\%).
+ \item \emph{Strong $8\times$ Regime and Honest $16\times$ Boundary:} At $8\times$, \texttt{Arm3} cuts PPL from 7.4339 to 5.8829 ($-1.55$ PPL) and \texttt{Arm4} (3DGS Adaptive Split) reaches 66.67\% Top-1 ($+6.25\text{ pp}$ vs.\ Uniform). At $16\times$, however, pure un-augmented splatting saturates near Clustered Pool (7.8529 vs.\ 7.6654 PPL) and all four arms score 0/3 on passkeys because averaging 16 distinct values dilutes unique token payloads---directly motivating the Salient Point-Splat Hybrid in Section~\ref{sec:salient_results}.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{End-to-end 8K \texttt{Qwen3-8B} perplexity, Top-1 exact match, 3-depth needle recall, and exact effective KV memory (Study~3, A100-40GB, 1,038.53~s, $7{,}899$ total / $7{,}579$ cold tokens; Exact BF16 baseline: $\text{NLL}=0.0$, $\text{PPL}=1.0$, Top-1 $100\%$, Needle $3/3$, Mem $100\%$).}
+\label{tab:splatkv_e2e_8k}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Arm (Study~3, 8K \texttt{Qwen3-8B}) & Ratio & 8K NLL & 8K PPL & Top-1 (\%) & 8K Needle & Eff.\ KV Mem \\
+\midrule
+\texttt{Arm1\_Uniform\_MeanPool} & $4\times$ & 1.7088 & 5.5221 & 66.67\% & 0/3 (0\%) & 28.04\% \\
+\texttt{Arm2\_Clustered\_MeanPool\_NoMGF} & $4\times$ & 1.4315 & 4.1851 & 68.75\% & 0/3 (0\%) & 28.04\% \\
+\textbf{\texttt{Arm3\_Clustered\_SplatKV\_MGF}} & \textbf{$4\times$} & \textbf{1.0388} & \textbf{2.8259} & \textbf{78.12\%} & \textbf{1/3 (33\%)} & 40.04\% \\
+\texttt{Arm4\_Adaptive\_3DGS\_Split\_SplatKV} & $4\times$ & 1.1031 & 3.0134 & 73.96\% & \textbf{1/3 (33\%)} & 40.04\% \\
+\midrule
+\texttt{Arm1\_Uniform\_MeanPool} & $8\times$ & 2.0060 & 7.4339 & 60.42\% & 0/3 (0\%) & 16.05\% \\
+\texttt{Arm2\_Clustered\_MeanPool\_NoMGF} & $8\times$ & 1.8854 & 6.5890 & 61.46\% & 0/3 (0\%) & 16.04\% \\
+\textbf{\texttt{Arm3\_Clustered\_SplatKV\_MGF}} & \textbf{$8\times$} & \textbf{1.7720} & \textbf{5.8829} & 63.54\% & 0/3 (0\%) & 22.03\% \\
+\textbf{\texttt{Arm4\_Adaptive\_3DGS\_Split\_SplatKV}} & \textbf{$8\times$} & 1.8503 & 6.3618 & \textbf{66.67\%} & 0/3 (0\%) & 22.03\% \\
+\midrule
+\texttt{Arm1\_Uniform\_MeanPool} & $16\times$ & 2.0962 & 8.1351 & 60.42\% & 0/3 (0\%) & 10.05\% \\
+\texttt{Arm2\_Clustered\_MeanPool\_NoMGF} & $16\times$ & \textbf{2.0367} & \textbf{7.6654} & 60.42\% & 0/3 (0\%) & 10.04\% \\
+\texttt{Arm3\_Clustered\_SplatKV\_MGF} & $16\times$ & 2.0609 & 7.8529 & 57.29\% & 0/3 (0\%) & 13.03\% \\
+\texttt{Arm4\_Adaptive\_3DGS\_Split\_SplatKV} & $16\times$ & 2.1928 & 8.9602 & 59.38\% & 0/3 (0\%) & 13.03\% \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Causal $+60\text{ pp}$ Needle-Recall Breakthrough With Salient Point-Splat Hybrids (Study~4)}
+\label{sec:salient_results}
+
+Table~\ref{tab:splatkv_salient_8k} and Table~\ref{tab:splatkv_depth_breakdown} present our controlled 8K causal study (Study~4, NVIDIA A100-SXM4-40GB, 143.54~s, zero query peeking, 5 passkey depths across 8K context).
+Comparing \texttt{Arm2} and \texttt{Arm4} isolates the exact causal contribution of Gaussian \texttt{Splat-KV} background compression when the salient token set is held \emph{bit-for-bit identical} (606 exact salient tokens $= 8\%$ of 7,579 cold tokens):
+\begin{itemize}
+ \item \emph{$+60.0\text{ pp}$ Causal Needle Recall Strictly From MGF Background Splats:} With the exact same 606 global novelty--norm salient keys kept uncompressed, pairing them with $16\times$ Uniform Pooling (\texttt{Arm2}, 17.24\% KV mem) recovers only 1/5 (20.0\%) passkeys (hitting only depth 0.10 and hallucinating \texttt{MRD-001} at depths 0.25 and 0.50). Swapping \emph{only} the background from $16\times$ Uniform Pool to $16\times$ Gaussian \texttt{Splat-KV} (\texttt{Arm4}, 19.98\% $\approx$ 20.0\% KV mem $= 5.0\times$ compression) catapults exact 8K Needle-in-a-Haystack recall to 4/5 (80.0\%)---recovering depths 0.10, 0.25, 0.50, and 0.90 cleanly.
+ \item \emph{Best Overall Hybrid Operating Point (\texttt{Arm5}):} Raising salient point-splats from 8\% (606 tokens) to 12\% (909 tokens) over $16\times$ \texttt{Splat-KV} (417 background splats, 23.48\% total KV memory $= 4.26\times$ compression) cuts 8K perplexity from 7.4339 (\texttt{Arm1} $8\times$ Uniform) down to 3.3293 ($-4.10$ PPL), lifts Top-1 agreement to 72.92\% ($+12.50\text{ pp}$), and sustains 4/5 (80.0\%) exact 8K needle recall.
+ \item \emph{Intermediate 4\% Hybrid (\texttt{Arm3}):} Even 4\% salient point-splats (303 tokens) over $8\times$ \texttt{Splat-KV} (25.15\% mem) achieves 3/5 (60.0\%) recall (depths 0.10, 0.50, 0.90) vs.\ 0/5 for $8\times$ Uniform without salience.
+ \item \emph{Decisive Negative Control on Salience Geometry (\texttt{Arm6}):} Keeping the exact same 8\% salient budget (606 tokens) and $16\times$ \texttt{Splat-KV} background (19.98\% mem) but replacing global novelty--norm scoring with local-window outlier scoring collapses needle recall from 4/5 (80.0\%) straight to 0/5 (0.0\%) and worsens PPL ($4.1761 \to 4.3606$). Global manifold novelty is therefore causally required to capture rare haystack facts without peeking at queries.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Zero-query-peeking Salient Point-Splat + Gaussian \texttt{Splat-KV} Hybrid causal ablation on 8K \texttt{Qwen3-8B} (Study~4, A100-40GB, 143.54~s, $7{,}899$ total / $7{,}579$ cold tokens, 5-depth passkey suite). At identical 8\% salience (606 exact tokens), swapping $16\times$ Uniform background (\texttt{Arm2}) to $16\times$ \texttt{Splat-KV} (\texttt{Arm4}) jumps needle recall from \textbf{1/5 (20\%) $\to$ 4/5 (80\%) ($+60\text{ pp}$)} at 20.0\% total KV memory ($5\times$ compression); local-window outlier scoring (\texttt{Arm6}) collapses to 0/5.}
+\label{tab:splatkv_salient_8k}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Arm (Study~4, 8K \texttt{Qwen3-8B}) & Sal.\ Tok & Bg Splats & 8K NLL & 8K PPL & Top-1 & 8K Needle & Eff.\ KV \\
+\midrule
+\texttt{Arm0\_Exact\_Full\_BF16} & 0 & 7,579 & 0.0000 & 1.0000 & 100.00\% & \textbf{5/5 (100\%)} & 100.00\% \\
+\texttt{Arm1\_Uniform\_8x\_NoSalient} & 0 & 948 & 2.0060 & 7.4339 & 60.42\% & 0/5 (0\%) & 16.05\% \\
+\texttt{Arm2\_Salient8pct\_Uniform16x} & 606 & 436 & 1.3118 & 3.7128 & 71.88\% & 1/5 (20\%) & 17.24\% \\
+\texttt{Arm3\_Salient4pct\_SplatKV8x} & 303 & 909 & 1.4114 & 4.1018 & 68.75\% & 3/5 (60\%) & 25.15\% \\
+\textbf{\texttt{Arm4\_Salient8pct\_SplatKV16x}} & \textbf{606} & \textbf{435} & 1.4294 & 4.1761 & 69.79\% & \textbf{4/5 (80\%)} & \textbf{19.98\%} \\
+\textbf{\texttt{Arm5\_Salient12pct\_SplatKV16x}} & \textbf{909} & \textbf{417} & \textbf{1.2027} & \textbf{3.3293} & \textbf{72.92\%} & \textbf{4/5 (80\%)} & \textbf{23.48\%} \\
+\texttt{Arm6\_LocalOutlier8pct\_Splat16x} & 606 & 435 & 1.4726 & 4.3606 & 68.75\% & 0/5 (0\%) & 19.98\% \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Depth-by-depth 8K Needle-in-a-Haystack recovery map across all five passkey depths in Study~4. \texttt{Arm4} (8\% salient + $16\times$ \texttt{Splat-KV}, 20.0\% mem) and \texttt{Arm5} (12\% salient + $16\times$ \texttt{Splat-KV}, 23.5\% mem) recover four of five depths cleanly, missing only depth 0.75 (\texttt{MRD-3358-PL}), whereas \texttt{Arm2} (identical 8\% salient + $16\times$ Uniform) hits only depth 0.10 and \texttt{Arm6} (local-window outlier) hits 0/5.}
+\label{tab:splatkv_depth_breakdown}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Arm (Study~4) & Depth 10\% & Depth 25\% & Depth 50\% & Depth 75\% & Depth 90\% & Total \\
+\midrule
+\texttt{Arm0\_Exact\_Full\_BF16} & PASS & PASS & PASS & PASS & PASS & 5/5 \\
+\texttt{Arm1\_Uniform\_8x\_NoSalient} & FAIL & FAIL & FAIL & FAIL & FAIL & 0/5 \\
+\texttt{Arm2\_Salient8pct\_Uniform16x} & PASS & FAIL & FAIL & FAIL & FAIL & 1/5 \\
+\texttt{Arm3\_Salient4pct\_SplatKV8x} & PASS & FAIL & PASS & FAIL & PASS & 3/5 \\
+\textbf{\texttt{Arm4\_Salient8pct\_SplatKV16x}} & \textbf{PASS} & \textbf{PASS} & \textbf{PASS} & FAIL & \textbf{PASS} & \textbf{4/5} \\
+\textbf{\texttt{Arm5\_Salient12pct\_SplatKV16x}} & \textbf{PASS} & \textbf{PASS} & \textbf{PASS} & FAIL & \textbf{PASS} & \textbf{4/5} \\
+\texttt{Arm6\_LocalOutlier8pct\_Splat16x} & FAIL & FAIL & FAIL & FAIL & FAIL & 0/5 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_splatkv_scaling_recall.pdf}
+\caption{Five-depth exact passkey recall across 8K--64K contexts on (a) dense 36-layer \texttt{Qwen3-8B} and (b) hybrid 30-GDN + 10-QSA \texttt{Qwen4-35B-A3B}. Swapping strictly the $16\times$ compressed background from Uniform Pooling to analytical Gaussian \texttt{Splat-KV} yields a constant $+60\text{ pp}$ ($+3/5$) causal recall lift at every length on dense attention (17/20 vs.\ 5/20) and reaches 19/20 (95\%) on hybrid attention, whereas pure $16\times$ Uniform Pooling fails completely (0/20) on both models.}
+\label{fig:splatkv_scaling}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig2_splatkv_vram_kv_curve.pdf}
+\caption{Measured device memory savings across 8K--64K contexts: (a) \texttt{Qwen3-8B} GPU-resident KV cache growth comparing Exact BF16 against Salient 8\%/12\% + $16\times$ \texttt{Splat-KV}; (b) 64K measured footprint reductions on \texttt{Qwen3-8B} GPU KV ($-80.1\%$, $9{,}000 \to 1{,}795\text{ MiB}$), \texttt{Qwen3-8B} peak VRAM ($-7.49\text{ GiB}$, $24.57 \to 17.08\text{ GiB}$), and \texttt{Qwen4-35B-A3B} QSA KV ($-76.3\%$, $1{,}312 \to 311\text{ MiB}$).}
+\label{fig:splatkv_vram}
+\end{figure}
+
+\subsection{Long-Context Scaling Across 8K, 16K, 32K, and 64K (\texttt{Qwen3-8B} Part~A1)}
+\label{sec:scaling_64k}
+
+To verify whether the $+60.0\text{ pp}$ causal MGF needle-recall lift survives true long-context pressure beyond 8K, we scaled the exact 5-arm ablation across 8K, 16K, 32K (native RoPE), and 64K (\texttt{yarn\_2x}) on full 36-layer BF16 \texttt{Qwen3-8B} on an NVIDIA RTX~PRO~6000 Blackwell GPU (Study~5 Part~A1, 457.8~s, \texttt{base\_vram=15.256~GiB}, \texttt{Arm0} exact parity gate passed at 100.0\% Top-1 and $\min\cos=0.999669$).
+Figures~\ref{fig:splatkv_scaling} and~\ref{fig:splatkv_vram} visualize the recall scaling and memory savings, while Table~\ref{tab:splatkv_64k_scaling} reports all 20 measured context--arm points with exact GPU KV cache footprints (MiB) and peak device VRAM (GiB):
+\begin{itemize}
+ \item \emph{Constant $+3/5$ ($+60.0\text{ pp}$) Pure MGF Causal Lift at Every Context Length 8K--64K:} Holding the 8\% global novelty--norm salient keys bit-for-bit identical and swapping \emph{only} the background from $16\times$ Uniform Mean Pooling (\texttt{Arm2}) to $16\times$ Gaussian \texttt{Splat-KV} (\texttt{Arm3}) improves 5-needle recall by exactly $+3/5$ ($+60.0\text{ pp}$) at every single scale: 8K ($1/5 \to 4/5$), 16K ($2/5 \to \mathbf{5/5}$), 32K ($1/5 \to 4/5$), and 64K ($1/5 \to 4/5$). Aggregated across all 20 passkey probes (8K--64K), \texttt{Arm3} hits 17/20 (85.0\%) vs.\ 5/20 (25.0\%) for \texttt{Arm2} and 0/20 (0.0\%) for pure $16\times$ Uniform Pooling (\texttt{Arm1}).
+ \item \emph{7.49~GiB Peak VRAM Savings at 64K ($-80.1\%$ GPU KV Cache):} At 64K context (\texttt{yarn\_2x}), \texttt{Arm3} slashes GPU-resident KV cache from 8,999.9~MiB ($\approx 9{,}000\text{ MiB}$) down to 1,795.0~MiB ($-80.1\%$) and drops peak device VRAM from 24.57~GiB to 17.08~GiB---saving 7.49~GiB at 17.0\% effective KV memory ($5.88\times$ compression) and fitting a full 64K BF16 8B run cleanly beneath 18~GiB VRAM.
+ \item \emph{Bulk-Prose NLL vs.\ Sharp Retrieval Tradeoff (\texttt{Arm3} vs.\ \texttt{Arm4}):} Notably, while \texttt{Arm3} delivers $+60.0\text{ pp}$ higher exact retrieval than \texttt{Arm2}, its bulk-prose $\Delta\text{NLL}$ sits slightly higher than \texttt{Arm2} ($+0.1314$ at 8K to $+0.2570$ at 64K) because diagonal MGF variance preserves sharper attention tails rather than smoothing toward mean-pooled prose. Raising salient retention modestly from 8\% to 12\% (\texttt{Arm4}, 20.6\% effective KV at 64K, 17.40~GiB peak VRAM vs.\ 24.57~GiB exact) resolves both axes simultaneously: \texttt{Arm4} holds 17/20 (85.0\%) aggregate needle recall (hitting 5/5 at both 16K and 32K and 4/5 at 64K) while beating \texttt{Arm2} Uniform Pooling on PPL at every single context length (8K: 1.58 vs.\ 1.94; 16K: 3.09 vs.\ 3.45; 32K: 2.01 vs.\ 2.22; 64K: 3.15 vs.\ 3.53).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Full 8K--64K \texttt{Qwen3-8B} BF16 scaling sweep (Study~5 Part~A1, RTX~PRO~6000 Blackwell, 457.8~s, 36 full-attention layers, \texttt{Arm0} exact parity 100.0\% Top-1). Comparing \texttt{Arm3} vs.\ identical-salience \texttt{Arm2} isolates a constant \textbf{$+3/5$ ($+60.0\text{ pp}$) pure MGF needle-recall lift at every context length 8K--64K} (17/20 = 85\% aggregate vs.\ 5/20 = 25\%), cutting 64K GPU KV cache from 9,000~MiB to 1,795~MiB and peak VRAM from 24.57~GiB to 17.08~GiB ($-7.49\text{ GiB}$ saved at 17.0\% eff.\ KV).}
+\label{tab:splatkv_64k_scaling}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lllrrrrrrr@{}}
+\toprule
+Ctx & RoPE & Arm (\texttt{Qwen3-8B} BF16) & NLL & PPL & Top-1 & 5-Needle & Eff.\ KV & GPU KV (MiB) & Peak VRAM \\
+\midrule
+8K & native & \texttt{Arm0\_Exact\_BF16} & 0.0010 & 1.001 & 100.00\% & 5/5 (100\%) & 100.0\% & 1,110.8 & 16.43 GiB \\
+8K & native & \texttt{Arm1\_Uniform\_16x} & 1.4210 & 4.141 & 71.88\% & 0/5 (0\%) & 10.1\% & 178.8 & 15.46 GiB \\
+8K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 0.6608 & 1.936 & 84.38\% & 1/5 (20\%) & 17.2\% & 253.3 & 15.53 GiB \\
+8K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & 0.7922 & 2.208 & 81.25\% & \textbf{4/5 (80\%)} & \textbf{20.0\%} & \textbf{253.0} & 15.53 GiB \\
+8K & native & \texttt{Arm4\_Sal12\%\_Splat16x} & \textbf{0.4561} & \textbf{1.578} & \textbf{90.62\%} & 3/5 (60\%) & 23.5\% & 290.6 & 15.57 GiB \\
+\midrule
+16K & native & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 2,249.9 & 17.60 GiB \\
+16K & native & \texttt{Arm1\_Uniform\_16x} & 2.4399 & 11.472 & 56.25\% & 0/5 (0\%) & 8.1\% & 321.7 & 15.60 GiB \\
+16K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 1.2381 & 3.449 & 70.83\% & 2/5 (40\%) & 15.5\% & 476.0 & 15.76 GiB \\
+16K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & 1.4359 & 4.204 & 70.83\% & \textbf{5/5 (100\%)} & \textbf{18.3\%} & \textbf{475.7} & 15.76 GiB \\
+16K & native & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & \textbf{1.1285} & \textbf{3.091} & \textbf{72.92\%} & \textbf{5/5 (100\%)} & 21.9\% & 553.2 & 15.84 GiB \\
+\midrule
+32K & native & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 4,499.9 & 19.93 GiB \\
+32K & native & \texttt{Arm1\_Uniform\_16x} & 2.4608 & 11.715 & 54.17\% & 0/5 (0\%) & 7.2\% & 604.0 & 15.88 GiB \\
+32K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 0.7986 & 2.222 & 83.33\% & 1/5 (20\%) & 14.6\% & 915.8 & 16.20 GiB \\
+32K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & 1.0229 & 2.781 & 77.08\% & \textbf{4/5 (80\%)} & \textbf{17.5\%} & \textbf{915.5} & 16.20 GiB \\
+32K & native & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & \textbf{0.6995} & \textbf{2.013} & \textbf{85.42\%} & \textbf{5/5 (100\%)} & 21.1\% & 1,071.7 & 16.36 GiB \\
+\midrule
+64K & \texttt{yarn\_2x} & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 8,999.9 & 24.57 GiB \\
+64K & \texttt{yarn\_2x} & \texttt{Arm1\_Uniform\_16x} & 2.2094 & 9.110 & 59.38\% & 0/5 (0\%) & 6.7\% & 1,168.8 & 16.44 GiB \\
+64K & \texttt{yarn\_2x} & \texttt{Arm2\_Sal8\%\_Unif16x} & 1.2612 & 3.530 & 75.00\% & 1/5 (20\%) & 14.2\% & 1,795.3 & 17.08 GiB \\
+64K & \texttt{yarn\_2x} & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & 1.5182 & 4.564 & 68.75\% & \textbf{4/5 (80\%)} & \textbf{17.0\%} & \textbf{1,795.0} & \textbf{17.08 GiB} \\
+64K & \texttt{yarn\_2x} & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & \textbf{1.1479} & \textbf{3.152} & 72.92\% & \textbf{4/5 (80\%)} & 20.6\% & 2,108.6 & 17.40 GiB \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Hybrid Sparse-Attention + Linear-Recurrent Scaling Across 8K--64K (\texttt{Qwen4-35B-A3B} Part~A2)}
+\label{sec:scaling_64k_qwen4}
+
+To test how \texttt{Splat-KV} behaves on modern hybrid MoE models where most layers use constant-memory linear recurrence, we executed Study~5 Part~A2 (RTX~PRO~6000 Blackwell, 650.5~s) on unmodified BF16 \texttt{Qwen/Qwen4-35B-A3B} (\texttt{base\_vram=65.263~GiB}, \texttt{kept\_on\_host=38.148~GiB}, \texttt{Arm0} exact parity gate passed at Top-1 87.5\% and $\min\cos=0.991897$).
+Here, all 30 Gated DeltaNet (\texttt{GDN}) layers remain strictly exact in $O(1)$ recurrent state memory while \texttt{Splat-KV} compresses only the 10 full-attention (\texttt{QSA}) layers across 8K, 16K, 32K, and 64K (native RoPE).
+Table~\ref{tab:splatkv_qwen4_part_a2} reports all 20 context--arm measurements and surfaces three key findings alongside an honest architectural contrast against dense 36-layer \texttt{Qwen3-8B}:
+\begin{itemize}
+ \item \emph{Pure MGF Lift at 8K and 19/20 (95.0\%) Aggregate Recall Across 8K--64K:} At 8K, swapping only the $16\times$ compressed background from Uniform Mean Pooling (\texttt{Arm2}: 3/5 = 60\%, NLL 0.3499, Top-1 90.62\%) to Gaussian \texttt{Splat-KV} (\texttt{Arm3}) lifts recall by $+1/5$ to 4/5 (80.0\%), cuts NLL by $-0.0661$ ($0.3499 \to 0.2838$, PPL $1.4189 \to 1.3282$), and lifts Top-1 to 92.71\% (\texttt{Arm4} at 12\% salience reaches NLL 0.1118, PPL 1.1183, and 98.96\% Top-1). Across 16K, 32K, and 64K, \texttt{Arm3} achieves 5/5 (100\%) exact needle recall and 100.00\% Top-1 agreement at every length (19/20 = 95.0\% aggregate vs.\ 18/20 for \texttt{Arm2} and 0/20 = 0.0\% for pure $16\times$ Uniform Pooling \texttt{Arm1}).
+ \item \emph{1.00~GiB QSA KV Reduction at 64K ($1{,}312.0 \to 311.0\text{ MiB}$):} At 64K native context, \texttt{Arm3} shrinks GPU-resident QSA KV cache from 1,312.0~MiB down to 311.0~MiB ($-1{,}001.0\text{ MiB} \approx -1.00\text{ GiB}$ saved at 17.0\% effective KV memory), lowering total peak VRAM from 66.85~GiB to 65.64~GiB while preserving 5/5 (100\%) needles and 0.0031 NLL (1.0031 PPL, 100.00\% Top-1).
+ \item \emph{Honest Architectural Contrast (Dense 36-Layer vs.\ Hybrid 30-GDN + 10-QSA):} Comparing Table~\ref{tab:splatkv_64k_scaling} and Table~\ref{tab:splatkv_qwen4_part_a2} exposes why architecture governs where the MGF variance term pays its largest dividend. On dense 36-layer \texttt{Qwen3-8B}, every layer relies on softmax attention, so miscalibrated mean-pooled denominators compound across 36 layers and analytical MGF delivers a constant $+3/5$ ($+60.0\text{ pp}$) needle lift at every length 8K--64K (17/20 vs.\ 5/20). On hybrid \texttt{Qwen4-35B-A3B}, 30 exact $O(1)$ GDN layers anchor long-range state across the haystack: analytical MGF still lifts 8K ($+1/5$, $-0.0661$ NLL), while both salient arms (\texttt{Arm2} and \texttt{Arm3}) saturate at 5/5 (100\%) and 100.00\% Top-1 across 16K--64K. Crucially, pure $16\times$ Uniform Pooling without salient point-splats (\texttt{Arm1}) fails completely (0/20 = 0.0\%) on \emph{both} architectures, confirming that zero-query-peeking Salient Point-Splats are mandatory on hybrid models too.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Full 8K--64K \texttt{Qwen4-35B-A3B} BF16 hybrid scaling sweep (Study~5 Part~A2, RTX~PRO~6000 Blackwell, 650.5~s, 30 exact $O(1)$ GDN layers + 10 \texttt{Splat-KV} QSA layers, native RoPE, \texttt{Arm0} parity passed). \texttt{Arm3} lifts 8K recall $+1/5$ ($-0.0661$ NLL) purely from MGF and hits \textbf{5/5 (100\%) needles \& 100.00\% Top-1 across 16K, 32K, and 64K (19/20 = 95\% overall)} vs.\ \textbf{0/20} for pure $16\times$ Uniform Pooling, cutting 64K QSA GPU KV from 1,312.0 to 311.0~MiB ($-1.00\text{ GiB}$ saved at 17.0\% eff.\ KV).}
+\label{tab:splatkv_qwen4_part_a2}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lllrrrrrrr@{}}
+\toprule
+Ctx & RoPE & Arm (\texttt{Qwen4-35B-A3B} Hybrid) & NLL & PPL & Top-1 & 5-Needle & Eff.\ KV & QSA KV (MiB) & Peak VRAM \\
+\midrule
+8K & native & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 216.3 & 65.52 GiB \\
+8K & native & \texttt{Arm1\_Uniform\_16x} & 1.5673 & 4.794 & 62.50\% & 0/5 (0\%) & 10.1\% & 86.8 & 65.37 GiB \\
+8K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 0.3499 & 1.419 & 90.62\% & 3/5 (60\%) & 17.2\% & 97.2 & 65.38 GiB \\
+8K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & \textbf{0.2838} & \textbf{1.328} & \textbf{92.71\%} & \textbf{4/5 (80\%)} & \textbf{20.0\%} & \textbf{97.1} & 65.38 GiB \\
+8K & native & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & \textbf{0.1118} & \textbf{1.118} & \textbf{98.96\%} & \textbf{4/5 (80\%)} & 23.5\% & 102.3 & 65.38 GiB \\
+\midrule
+16K & native & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 374.5 & 65.71 GiB \\
+16K & native & \texttt{Arm1\_Uniform\_16x} & 1.3701 & 3.936 & 68.75\% & 0/5 (0\%) & 8.1\% & 106.6 & 65.39 GiB \\
+16K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 0.0033 & 1.003 & 100.00\% & 5/5 (100\%) & 15.5\% & 128.1 & 65.42 GiB \\
+16K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & \textbf{0.0024} & \textbf{1.002} & \textbf{100.00\%} & \textbf{5/5 (100\%)} & \textbf{18.3\%} & \textbf{128.0} & 65.42 GiB \\
+16K & native & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & \textbf{0.0016} & \textbf{1.002} & 100.00\% & 5/5 (100\%) & 21.9\% & 138.8 & 65.43 GiB \\
+\midrule
+32K & native & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 687.0 & 66.09 GiB \\
+32K & native & \texttt{Arm1\_Uniform\_16x} & 1.7371 & 5.681 & 62.50\% & 0/5 (0\%) & 7.2\% & 145.8 & 65.44 GiB \\
+32K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 0.0018 & 1.002 & 100.00\% & 5/5 (100\%) & 14.6\% & 189.1 & 65.49 GiB \\
+32K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & 0.0027 & 1.003 & \textbf{100.00\%} & \textbf{5/5 (100\%)} & \textbf{17.5\%} & \textbf{189.0} & 65.49 GiB \\
+32K & native & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & 0.0027 & 1.003 & 100.00\% & 5/5 (100\%) & 21.1\% & 210.7 & 65.52 GiB \\
+\midrule
+64K & native & \texttt{Arm0\_Exact\_BF16} & 0.0000 & 1.000 & 100.00\% & 5/5 (100\%) & 100.0\% & 1,312.0 & 66.85 GiB \\
+64K & native & \texttt{Arm1\_Uniform\_16x} & 1.6293 & 5.101 & 64.58\% & 0/5 (0\%) & 6.7\% & 224.0 & 65.54 GiB \\
+64K & native & \texttt{Arm2\_Sal8\%\_Unif16x} & 0.0031 & 1.003 & 100.00\% & 5/5 (100\%) & 14.2\% & 311.1 & 65.64 GiB \\
+64K & native & \textbf{\texttt{Arm3\_Sal8\%\_Splat16x}} & 0.0031 & 1.003 & \textbf{100.00\%} & \textbf{5/5 (100\%)} & \textbf{17.0\%} & \textbf{311.0} & \textbf{65.64 GiB} \\
+64K & native & \textbf{\texttt{Arm4\_Sal12\%\_Splat16x}} & \textbf{0.0016} & \textbf{1.002} & 100.00\% & 5/5 (100\%) & 20.6\% & 354.6 & 65.69 GiB \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+\paragraph{KV Eviction and Prompt-Aware Selection.}
+StreamingLLM~\cite{streamingllm2024} stabilizes unbounded generation by pinning initial attention-sink tokens alongside a recent sliding window, while H2O~\cite{zhang2023h2o}, SnapKV~\cite{li2024snapkv}, and PyramidKV~\cite{cai2024pyramidkv} prune tokens using cumulative or prompt-tail attention scores.
+More recently, AuthorityKV~\cite{zhang2026authoritykv} highlights and mitigates authority reversals induced by aggressive KV-cache compression, underscoring the risk that naive compression distorts high-priority context signals---a failure mode directly observed in our 8K--64K scaling sweep (Table~\ref{tab:splatkv_64k_scaling}), where mean-pooled backgrounds (\texttt{Arm2}) wash out 15/20 passkeys even when salient keys are preserved verbatim, whereas analytical MGF variance (\texttt{Arm3}) restores a constant $+60.0\text{ pp}$ recall across every length.
+Unlike eviction methods that discard non-selected tokens permanently (or rely on peeking at the query window to pick survivors), \texttt{Splat-KV} retains mass and second-order dispersion from \emph{every} cold token via analytical Gaussian splats while selecting salient point-splats strictly without query peeking.
+
+\paragraph{KV Quantization, Byte-Exact Caching, and Systems Paging.}
+Low-bit KV quantization schemes such as KIVI~\cite{liu2024kivi} and block-sealed SealKV~\cite{sealkv2026} reduce per-token bit width (down to 2--4 bits per element), KVBytePack~\cite{mao2026kvbytepack} diagnoses byte-level prompt-cache breaks and models byte-exact KV compression (directly complementary to preserving exact prefix boundaries when pairing salient point-splats with reusable cold slabs), and paged runtimes such as vLLM~\cite{kwon2023vllm} and Haro Engine's Tiered KV Paging with Ping-Pong Prefetch eliminate fragmentation and overlap host--device transfers.
+\texttt{Splat-KV} is strictly orthogonal to bit-width quantization and byte-exact prefix caching: each Gaussian splat $(\mu_c, \sigma_c^2, \bar{v}_c)$ can be stored in quantized low-bit blocks inside cold paged slabs, compounding token-count compression ($5\times$) directly on top of bit-width quantization.
+
+\paragraph{Gaussian Primitives in Continuous Modeling.}
+3D Gaussian Splatting~\cite{kerbl2023gaussiansplatting} demonstrated that anisotropic Gaussian primitives with adaptive split/merge density control represent complex spatial fields far more accurately than uniform voxel grids.
+\texttt{Splat-KV} transfers this exact geometric intuition into Transformer attention space, replacing intractable numerical sampling over key distributions with the exact closed-form Gaussian MGF.
+
+% ==============================================================================
+\section{Limitations, Failure Ablations, and Systems Roadmap}
+\label{sec:limitations}
+% ==============================================================================
+
+Maintaining strict epistemic discipline, we highlight four concrete limitations and future steps:
+\begin{enumerate}
+ \item \emph{Pure $16\times$ Splatting Cannot Preserve Exact Arbitrary Payloads Alone:} As shown in Table~\ref{tab:splatkv_e2e_8k}, merging 16 arbitrary tokens averages their value vectors and yields 0/3 exact passkeys without salient point-splats. High-precision retrieval at $\ge 5\times$ compression requires the Salient Point-Splat Hybrid (Study~4).
+ \item \emph{Salience Metric Sensitivity (\texttt{Arm6} Failure):} Local-window outlier scoring collapsed 8K needle recall from 4/5 to 0/5 at identical 20.0\% memory, proving that global novelty--norm scoring (measuring deviation against the full cold-context manifold) is load-bearing.
+ \item \textbf{Architecture-Dependent MGF Lift and Remaining Dense Gap:} On dense 36-layer full-attention \texttt{Qwen3-8B} (Part~A1), analytical MGF provides a constant $+60.0\text{ pp}$ lift at every length 8K--64K (17/20 = 85.0\%, hitting 5/5 at 16K and 32K under \texttt{Arm4}), leaving 3/20 dense probes missed vs.\ Exact BF16 (20/20). On hybrid 30-GDN + 10-QSA \texttt{Qwen4-35B-A3B} (Part~A2), \texttt{Arm3} reaches 19/20 (95.0\%, 5/5 at 16K--64K) and improves 8K recall by $+1/5$ ($-0.0661$ NLL) over uniform pooling, while both salient arms saturate at 5/5 across 16K--64K because exact $O(1)$ GDN recurrence shoulders long-range state---showing that MGF yields its largest marginal lift on deep full-attention stacks, whereas Salient Point-Splats remain essential on both architectures (pure Uniform $16\times$ hits 0/20 on both).
+ \item \textbf{Fused CUDA/Metal Kernel Integration:} All Studies~1--5 were executed in PyTorch BF16 to verify exact mathematical fidelity first. Fusing the $(q^{\odot 2})^\top \sigma_c^2 / (2d)$ MGF logit term into FlashAttention / Haro Engine's cold-tier \texttt{SealKV B=64} + Tiered KV Paging kernels (while keeping \texttt{Native Vision (BF16)} image tokens intact) is our next systems milestone.
+\end{enumerate}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+\texttt{Splat-KV} demonstrates that modeling compressed cold KV clusters as anisotropic Gaussian splats and evaluating softmax attention via the exact closed-form Gaussian Moment-Generating Function closes a fundamental mathematical gap in training-free KV compression.
+Without a single learned parameter or gradient step, Clustered Anisotropic \texttt{Splat-KV} lifts $16\times$ 8K attention cosine to 0.8973 and slashes end-to-end $4\times$ 8K perplexity from 5.522 to 2.826 ($-2.70$ PPL, 78.12\% Top-1).
+Paired with zero-query-peeking global novelty--norm Salient Point-Splats at 20.0\% total KV memory ($5\times$ compression), $16\times$ \texttt{Splat-KV} boosts exact 8K Needle-in-a-Haystack recall from 1/5 (20.0\%) under identical salient + Uniform Pooling to 4/5 (80.0\%) ($+60.0\text{ pp}$ purely from the analytical MGF background).
+Scaling across 8K, 16K, 32K, and 64K confirms both robustness and architectural nuance: on dense 36-layer \texttt{Qwen3-8B} (Part~A1), the exact $+3/5$ ($+60.0\text{ pp}$) MGF causal lift holds constantly at every context length (17/20 = 85.0\% aggregate recall vs.\ 5/20 Uniform), slashing 64K GPU KV cache from 9,000~MiB to 1,795~MiB ($-80.1\%$) and peak VRAM from 24.57~GiB to 17.08~GiB ($-7.49\text{ GiB}$ saved at 17.0\% effective KV); on hybrid 30-GDN + 10-QSA \texttt{Qwen4-35B-A3B} (Part~A2), \texttt{Arm3} lifts 8K recall $+1/5$ ($-0.0661$ NLL) and saturates at 5/5 (100\%) needles and 100.00\% Top-1 across 16K--64K (19/20 = 95.0\% aggregate vs.\ 0/20 pure $16\times$ Uniform Pooling), shrinking 64K QSA GPU KV from 1,312.0~MiB to 311.0~MiB ($-1.00\text{ GiB}$ saved at 17.0\% effective KV).
+Because \texttt{Splat-KV} requires zero training and composes cleanly with low-bit KV quantization and Tiered KV Paging, it opens a practical path toward multi-million-token long-context serving on consumer silicon.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

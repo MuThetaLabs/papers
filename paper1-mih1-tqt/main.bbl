@@ -1,0 +1,80 @@
+\begin{thebibliography}{10}
+
+\bibitem{basinkv}
+{BasinKV Contributors}.
+\newblock {BasinKV}: Sparse and tiered {KV}-cache serving.
+\newblock Open-source KV baseline, 2026.
+
+\bibitem{llamacpp}
+Georgi Gerganov and contributors.
+\newblock {llama.cpp} and {ggml}: {LLM} inference in {C/C++}.
+\newblock \url{https://github.com/ggml-org/llama.cpp}, 2024.
+
+\bibitem{vllm2023}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph~E. Gonzalez, Hao Zhang, and Ion Stoica.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In {\em ACM Symposium on Operating Systems Principles (SOSP)}, 2023.
+
+\bibitem{lin2024awq}
+Ji~Lin, Jiaming Tang, Haotian Tang, Shang Yang, Wei-Ming Chen, Wei-Chen Wang,
+  Guangxuan Xiao, Xingyu Dang, Chuang Gan, and Song Han.
+\newblock {AWQ}: Activation-aware weight quantization for {LLM} compression and
+  acceleration.
+\newblock In {\em Machine Learning and Systems (MLSys)}, 2024.
+
+\bibitem{oliaro2026fastkernels}
+Gabriele Oliaro, Jaeseong Lee, Yichao Fu, Zhaoyuan Su, Owen Lu, Sreeram Vennam,
+  May Jiang, Junli Wang, Hao Zhang, Zhihao Jia, and Samyam Rajbhandari.
+\newblock {FastKernels}: Benchmarking {GPU} kernel generation in production.
+\newblock {\em arXiv preprint arXiv:2605.23215}, 2026.
+
+\bibitem{tensorlean2026}
+Qiang, Yang, Rong, and Gu.
+\newblock {TensorLean}: Formal verification of {GPU} tensor kernels in {Lean
+  4}.
+\newblock {\em arXiv preprint arXiv:2612.05654}, 2026.
+
+\bibitem{strata}
+{Strata Contributors}.
+\newblock Strata: Open-source {MoE} serving engine ({MIT}).
+\newblock Open-source serving engine baseline, 2026.
+
+\bibitem{tqllm2026}
+David~Y. Tan and contributors.
+\newblock {tqLLM}: Trellis-quantized {LLM} inference ({Apache-2.0}).
+\newblock \url{https://github.com/turbo-tan/tqllm}, 2026.
+
+\bibitem{tseng2024quip}
+Albert Tseng, Jerry Chee, Qingyao Sun, Volodymyr Kuleshov, and Christopher~De
+  Sa.
+\newblock {QuIP\#}: Even better {LLM} quantization with hadamard incoherence
+  and lattice codebooks.
+\newblock In {\em International Conference on Machine Learning (ICML)}, 2024.
+
+\bibitem{qtip2024}
+Albert Tseng, Qingyao Sun, David Hou, and Christopher~De Sa.
+\newblock {QTIP}: Quantization with trellises and incoherence processing.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+
+\bibitem{scode2026}
+Guangyuan Wang, Wei Deng, Langlin Wan, Yinling Zhang, and Shilong Liu.
+\newblock Verified experience and shared skills for safe, speedy, self-evolving
+  coding agents.
+\newblock {\em arXiv preprint arXiv:2612.07455}, 2026.
+
+\bibitem{streamingllm2024}
+Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
+\newblock Efficient streaming language models with attention sinks.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{sealkv2026}
+Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
+\newblock {SealKV}: Online trellis-coded {KV}-cache compression with open-block
+  sealing.
+\newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
+
+\end{thebibliography}

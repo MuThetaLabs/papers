@@ -1,0 +1,9 @@
+# Exclude LaTeX temporary build files; keep compiled PDFs, sources, figures, and arXiv tarballs
+*.aux
+*.log
+*.blg
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+compile_*.log

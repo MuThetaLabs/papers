@@ -1,0 +1,77 @@
+\begin{thebibliography}{10}
+
+\bibitem{basinkv}
+{BasinKV Contributors}.
+\newblock {BasinKV}: Sparse and tiered {KV}-cache serving.
+\newblock Open-source KV baseline, 2026.
+
+\bibitem{llamacpp}
+Georgi Gerganov and contributors.
+\newblock {llama.cpp} and {ggml}: {LLM} inference in {C/C++}.
+\newblock \url{https://github.com/ggml-org/llama.cpp}, 2024.
+
+\bibitem{vllm2023}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph~E. Gonzalez, Hao Zhang, and Ion Stoica.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In {\em ACM Symposium on Operating Systems Principles (SOSP)}, 2023.
+
+\bibitem{lmcache2025}
+{LMCache Contributors}.
+\newblock {LMCache}: Fast {KV}-cache reuse and tiered storage for {LLMs}.
+\newblock \url{https://github.com/LMCache/LMCache}, 2025.
+
+\bibitem{oliaro2026fastkernels}
+Gabriele Oliaro, Jaeseong Lee, Yichao Fu, Zhaoyuan Su, Owen Lu, Sreeram Vennam,
+  May Jiang, Junli Wang, Hao Zhang, Zhihao Jia, and Samyam Rajbhandari.
+\newblock {FastKernels}: Benchmarking {GPU} kernel generation in production.
+\newblock {\em arXiv preprint arXiv:2605.23215}, 2026.
+
+\bibitem{mooncake2025}
+Ruoyu Qin, Zheming Li, Weiran He, Mingxing Zhang, Yongwei Wu, Weimin Zheng, and
+  Xinran Xu.
+\newblock Mooncake: A {KVCache}-centric disaggregated architecture for {LLM}
+  serving.
+\newblock In {\em USENIX Conference on File and Storage Technologies (FAST)},
+  2025.
+
+\bibitem{dflash2026}
+{RadixArk Contributors}.
+\newblock {DFlash2}: Parallel block-diffusion speculative drafting.
+\newblock Open-source model and reference specification, 2026.
+
+\bibitem{hicache2025}
+{SGLang Contributors}.
+\newblock {HiCache}: Hierarchical radix {KV}-cache offloading.
+\newblock Open-source serving architecture, 2025.
+
+\bibitem{strata}
+{Strata Contributors}.
+\newblock Strata: Open-source {MoE} serving engine ({MIT}).
+\newblock Open-source serving engine baseline, 2026.
+
+\bibitem{urumbekov2026flashgdn2}
+Aman Urumbekov.
+\newblock {Flash-GDN2} ({Part~1}): Fast and spectrally bounded gated
+  {DeltaNet}-2 on {Blackwell}.
+\newblock {\em arXiv preprint arXiv:2612.14177}, 2026.
+
+\bibitem{streamingllm2024}
+Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
+\newblock Efficient streaming language models with attention sinks.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{moeinfinity2025}
+Leyang Xue, Yao Fu, Zhan Lu, Luo Mai, and Mahesh Marina.
+\newblock {MoE-Infinity}: Offloading-efficient {MoE} model serving.
+\newblock {\em arXiv preprint arXiv:2401.14361}, 2024.
+
+\bibitem{sealkv2026}
+Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
+\newblock {SealKV}: Online trellis-coded {KV}-cache compression with open-block
+  sealing.
+\newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
+
+\end{thebibliography}

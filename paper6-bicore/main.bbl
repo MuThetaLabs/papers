@@ -1,0 +1,50 @@
+\begin{thebibliography}{1}
+
+\bibitem{ansell2022lottery}
+Alan Ansell, Edoardo~Maria Ponti, Anna Korhonen, and Ivan Vuli{\'c}.
+\newblock Composable sparse fine-tuning for cross-lingual transfer.
+\newblock In {\em Association for Computational Linguistics (ACL)}, 2022.
+
+\bibitem{berglund2024reversal}
+Lukas Berglund, Meg Tong, Max Kaufmann, Mikita Balesni, Asa~Cooper Stickland,
+  Tomasz Korbak, and Owain Evans.
+\newblock The reversal curse: {LLMs} trained on ``{A} is {B}'' fail to learn
+  ``{B} is {A}''.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{fedus2022switch}
+William Fedus, Barret Zoph, and Noam Shazeer.
+\newblock Switch transformers: Scaling to trillion parameter models with simple
+  and efficient sparsity.
+\newblock {\em Journal of Machine Learning Research (JMLR)}, 23(120):1--39,
+  2022.
+
+\bibitem{hinton2015distilling}
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean.
+\newblock Distilling the knowledge in a neural network.
+\newblock {\em arXiv preprint arXiv:1503.02531}, 2015.
+
+\bibitem{hu2022lora}
+Edward~J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean
+  Wang, Lu~Wang, and Weizhu Chen.
+\newblock {LoRA}: Low-rank adaptation of large language models.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2022.
+
+\bibitem{kirkpatrick2017ewc}
+James Kirkpatrick, Razvan Pascanu, Neil Rabinowitz, Joel Veness, Guillaume
+  Desjardins, Andrei~A. Rusu, Kieran Milan, John Quan, Tiago Ramalho, Agnieszka
+  Grabska-Barwinska, Demis Hassabis, Claudia Clopath, Dharshan Kumaran, and
+  Raia Hadsell.
+\newblock Overcoming catastrophic forgetting in neural networks.
+\newblock {\em Proceedings of the National Academy of Sciences (PNAS)},
+  114(13):3521--3526, 2017.
+
+\bibitem{sung2021fish}
+Yi-Lin Sung, Varun Nair, and Colin Raffel.
+\newblock Training neural networks with fixed sparse masks.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2021.
+
+\end{thebibliography}
