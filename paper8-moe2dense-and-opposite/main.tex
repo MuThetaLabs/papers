@@ -1,0 +1,610 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\emergencystretch=3em
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+
+\title{MoE-to-Dense and Its Opposite: Zero-Materialization Quantized MMA, MVCC Cross-Stream Page Coalescing, Activation-Shipping Crossover Bounds, and Billion-Token Working Memory}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The cost of serving a sparse Mixture-of-Experts (MoE) model depends on how many routed tokens touch each expert and where its weights reside.
+We formalize two complementary regimes---\emph{MoE-to-Dense} and its \emph{activation-shipping opposite}---with 53 core Lean~4.36.0 theorems (zero placeholders) plus 63 modeled DDR4 memory-controller theorems.
+When many tokens share an expert, zero-materialization \texttt{Mih-MMA} kernels decode trellis weights inside GPU or Metal registers without writing temporary half-precision tiles to device memory, orthogonal \texttt{RMSNorm} folding cuts per-layer transforms by two-thirds in the specified graph, and multi-version concurrency control (MVCC) coalesces shared KV pages.
+When few tokens touch a host-resident expert, we derive the PCIe byte crossover $m < 3fw/(2a)$ and show in live component microbenchmarks that host codec speed governs wall-time gains: an AVX2 \texttt{Q4\_128} host path reaches $2.57\times$ over weight pulls on 18.8~MB experts while CPU-bound trellis decoding stays off.
+Across separate serving runs, matched slot compaction shrinks laptop slot memory $4.34\times$ ($266.2 \to 61.4$~MiB), opt-in \texttt{Q8\_0} recurrent-state compaction doubles tested upstream \texttt{llama.cpp} concurrency ($32 \to 64$), Apple~M4 serves 1.57M multi-stream tokens ($3 \times 512\text{K}$), and a six-suite public pilot leaves BF16 quality equivalence unresolved alongside explicit negative controls.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Sparse Mixture-of-Experts (MoE) language models decouple total parameter capacity from active per-token FLOPs, making hybrid Gated DeltaNet and full-attention models such as \texttt{Qwen4-35B-A3B} (256 routed experts per layer across 40 layers) practical on consumer GPUs and unified-memory desktops.
+Yet standard serving stacks pay steep memory-movement costs in two opposite operating regimes:
+\begin{itemize}
+ \item \textbf{High-multiplicity waste (the MoE-to-Dense opportunity).} Conventional low-bit MoE engines either stay on vector matrix-vector kernels or dequantize compressed expert weights into temporary FP16/BF16 staging buffers before calling dense BLAS~\cite{lin2024awq,llamacpp}. Materializing a temporary half-precision weight tile adds one extra write and read to device memory (or shared memory) per tile, while uncoordinated concurrent streams duplicate cold KV page transfers over PCIe~\cite{vllm2023,sealkv2026}.
+ \item \textbf{Low-multiplicity waste (the activation-shipping opposite).} When an offloaded MoE model serves a small batch, a cold host-resident expert may receive only $m \in \{1, \dots, 32\}$ routed tokens. Pulling multi-megabyte expert weights across PCIe transfers far more bytes than shipping $m$ activation rows to the host CPU and returning the output rows~\cite{moeinfinity2024}.
+\end{itemize}
+
+We measured separate microbenchmarks, trace replays, modeled controller analyses, and live serving runs; each table row and subsection states its model, implementation, baseline, and measurement window.
+Our contributions are fivefold:
+\begin{enumerate}
+ \item \textbf{Mechanized Formal Theory (Section~\ref{sec:theory}).} We machine-checked 53 core theorems (42 positive, 11 negative counterexamples, zero \texttt{sorry}, verified by \texttt{leanchecker}) covering 64-bit MVCC key injectivity, fixed-route affinity regrouping, orthogonal \texttt{RMSNorm} basis persistence, double-buffered overlap conditions, and the byte crossover $m < 3fw/(2a)$, plus a separate 63-theorem DDR4 memory-controller and dual-codec routing suite (45 positive, 18 counterexamples, zero \texttt{sorry}).
+ \item \textbf{Zero-Materialization \texttt{Mih-MMA} and Orthogonal Basis Persistence (Section~\ref{sec:arch}).} We fuse zero-LUT trellis decoding~\cite{tenorio2026mih1tqt} into CUDA Tensor Core and Apple Metal SIMD matrix-multiply registers without temporary FP16 weight buffers; inspected CUDA SASS binaries pass automated zero-spill audits on Ampere (\texttt{sm\_86}), Ada (\texttt{sm\_89}), and Blackwell (\texttt{sm\_120}), while folding \texttt{RMSNorm} gains $\gamma$ into transformed consumer weights cuts per-layer \texttt{WHT-128} calls from six to two in the specified graph.
+ \item \textbf{MVCC Coalescing, Slot Compaction, and Upstream Portability (Section~\ref{sec:eval_cuda}).} Tagging cold \texttt{Splat-KV} reads with 64-bit MVCC keys lifts desktop $C=32 \times 64\text{K}$ novel decode $1.506\times$ ($103.56 \to 155.93$~tok/s) and saves 1,668.04~GiB (1.7910~TB) across eight enabled desktop cells; matched laptop slot compaction cuts per-slot memory $4.34\times$ ($266.2 \to 61.4$~MiB/slot, tightening to 51.2~MiB/slot on a smaller-ring $C=32$ configuration); and porting standalone \texttt{Q8\_0} recurrent-state compaction (\texttt{-cts q8\_0}, $3.765\times$ on recurrent state $S$) to upstream \texttt{llama.cpp}~\cite{llamacpp} doubles tested passing concurrency on a 24~GB RTX~3090 from $C=32$ to $C=64$ (438.74~tok/s aggregate, 64/64 natural EOS).
+ \item \textbf{Component Dual-Codec Crossover, Real-MoE Routing Traces, Apple~M4 UMA Scaling, 1B Addressable DRAM, and Matched-BF16 Pilot (Sections~\ref{sec:eval_opposite}--\ref{sec:eval_quality}).} Live component timings from 0.84~MB to 18.80~MB expose a host-codec asymmetry: AVX2 \texttt{Q4\_128} reaches $2.57\times$ over PCIe Gen4 x8 weight pulls on 18.80~MB experts while CPU-bound \texttt{MIH1 TQT-c2} remains slower than pulling weights ($0.26\times$--$0.40\times$). Real \texttt{OLMoE-1B-7B} traces evaluate affinity clustering, modeled hybrid speedups, and $L \to L{+}2$ lookahead; 16~GB Apple~M4 reaches 46.03~tok/s on short probes, 1M single-stream context, $C=3 \times 512\text{K}$ (1.57M live tokens) at zero within-cell swaps, and 200.48~$\mu$s UMA expert microbenchmarks; two-tier desktop host DRAM holds one billion addressable tokens per tier; and a 111-call six-suite public pilot compares \texttt{Mih} packs directly against an exact BF16 bank while leaving equivalence unresolved.
+ \item \textbf{Explicit Negative Controls and Unverified Boundaries (Section~\ref{sec:negatives}).} We document where vector kernels outperform MMA ($C=1$, $C=16$, narrow $M=8$), where \texttt{ScaleShift} slows execution, where host-staged mobile PCIe loses both speed and parity, where compact drafters trade $B=1$ speed for concurrency headroom, where \texttt{OLMoE} ridge lookahead misses its promotion bar, and why live Blackwell serving pairs remain open pending matched receipts.
+\end{enumerate}
+
+% ==============================================================================
+\section{Formal Theory and Mechanized Lean 4 Verification}
+\label{sec:theory}
+% ==============================================================================
+
+We formalized core algebraic, bit-packing, scheduling, and byte-accounting invariants in Lean~4.36.0.
+Our core suite comprises 53 declarations (42 positive theorems and 11 negative counterexample refutations, zero \texttt{sorry}, standard axioms \texttt{propext}, \texttt{Classical.choice}, and \texttt{Quot.sound}, replayed by \texttt{leanchecker}).
+Table~\ref{tab:lean_summary} presents one explicit editorial grouping of all 53 declarations into five thematic rows (slot capacity is grouped with transfer constraints and logical index budget with key identity; this editorial partition does not imply temporal precedence over all experiments).
+A separate 63-theorem DDR4 memory-controller and dual-codec routing suite (45 positive, 18 counterexamples, zero \texttt{sorry}, 18/18 inverted mutations rejected, replayed by \texttt{leanchecker}) extends the analytical model in Section~\ref{sec:eval_opposite} and is kept distinct from the 53-theorem core count.
+
+\begin{table}[t]
+\centering
+\caption{Core Lean~4.36.0 suite (53 declarations: 42 positive + 11 negative counterexamples, zero \texttt{sorry}, \texttt{leanchecker} replayed). Per-row counts reflect one reproducible editorial allocation (\texttt{5/3, 7/1, 16/4, 7/2, 7/1}); a separate 63-theorem DDR4 controller suite (45 positive + 18 counterexamples) is reported in Section~\ref{sec:eval_opposite}.}
+\label{tab:lean_summary}
+\begin{fittable}
+\begin{tabular}{@{}llcl@{}}
+\toprule
+Editorial Group & Verified Premise-Scoped Invariant & Pos / Neg & Concrete Design Role \\
+\midrule
+MVCC Key \& Index & 64-bit $(24,8,4,28)$ packed origin key injectivity; index budget & 5 / 3 & Distinct origins yield distinct keys \\
+Affinity \& Batching & Fixed-route permutation multiplicity invariance; batch-32 cost bound & 7 / 1 & Exact token regrouping under fixed routes \\
+Orthogonal Basis & Blockwise $H = I \otimes H_{128}$ \texttt{RMSNorm} commutation \& $\gamma$-fold & 16 / 4 & $6 \to 2$ WHT calls/layer in specified graph \\
+Activation Opposite & Exact byte crossover $m < 3fw/(2a)$ ($d,f,w,a > 0$); slot budget wall & 7 / 2 & Final winners: 191 / 575 / 767 rows \\
+Shadow Pipeline & Ready-buffer overlap conditions; masked reads & 7 / 1 & Dual overlap inequalities \& miss recovery \\
+\midrule
+\textbf{Core Suite Total} & \textbf{All 53 declarations replayed by \texttt{leanchecker}} & \textbf{42 / 11} & \textbf{Zero \texttt{sorry}; standard axioms only} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{proposition}[MVCC Origin-Key Packing Injectivity]
+\label{prop:mvcc}
+Over a common immutable page namespace with bounded unsigned fields $\operatorname{origin}(g, p) < 2^{24}$, layer $\ell < 2^8$, head group $h < 2^4$, and logical page $p < 2^{28}$, define the 64-bit packed key
+\[
+\kappa(\operatorname{origin}(g, p), \ell, h, p) = (\operatorname{origin}(g, p) \ll 40) \;\mid\; (\ell \ll 32) \;\mid\; (h \ll 28) \;\mid\; p.
+\]
+Because $24 + 8 + 4 + 28 = 64$ with disjoint bit ranges, $\kappa$ is injective (\texttt{mvcc\_coalesce\_key\_injective}): distinct resolved origins produce distinct full 64-bit keys (\texttt{mvcc\_zero\_cross\_gen\_leak}), while two revisions that inherit an unchanged read-only base page resolve to the same origin and share its key (\texttt{inherited\_broadcast}).
+Dropping the origin field yields an explicit counterexample where two distinct revisions alias the same key.
+This bit-packing theorem does not by itself establish lock freedom, HTTP status handling, storage atomicity, CUDA-graph safety, or protection against generation wrap-around, recycled staging slots, or masked hash-bucket collisions, each of which requires independent systems validation.
+\end{proposition}
+
+\begin{proposition}[Fixed-Route Affinity Permutation and Blockwise \texttt{RMSNorm} Commutation]
+\label{prop:affinity_basis}
+Under fixed routing assignments, any permutation $\pi$ of active token slots $\{0, \dots, M-1\}$ that groups tokens by expert identity $e \in \{0, \dots, E-1\}$ preserves per-slot and per-expert multiplicities (\texttt{bijective\_affinity\_exact\_routing}).
+In the cost model (\texttt{batch32\_wins}), grouped execution outperforms ungrouped execution whenever incremental regrouping overhead remains strictly below saved memory-overlap work plus avoided launch overhead; the theorem does not prove unconditional dominance or a universal hardware threshold of 32.
+Furthermore, let $H = I \otimes H_{128}$ be the blockwise symmetric orthogonal Walsh--Hadamard transform ($H^\top H = I$) over complete 128-element blocks, and define $s(x) = \sqrt{\|x\|_2^2 / d + \varepsilon}$ with $\varepsilon > 0$ (or restrict to $x \neq 0$ on a single 128-vector).
+Because $H$ preserves Euclidean norms, $s(Hx) = s(x)$ and therefore
+\[
+H\!\left(\frac{x}{s(x)}\right) = \frac{H x}{s(H x)}.
+\]
+Because unequal diagonal \texttt{RMSNorm} gains $\gamma$ do not commute naively with $H$, the downstream consumer weight is folded offline as $W \operatorname{diag}(\gamma) H^\top$ (\texttt{rmsnorm\_orthogonal\_persistence\_and\_gamma\_fold}), reducing per-layer \texttt{WHT-128} invocations from six to two ($-66.7\%$ of transform calls in the specified layer graph).
+No general wall-clock latency gain or IEEE-754 floating-point equality follows from this algebraic identity alone.
+\end{proposition}
+
+\begin{theorem}[Activation-Shipping Byte Crossover and Overlap Conditions]
+\label{thm:opposite}
+Let $d, f, w, a > 0$ be the hidden dimension, expert intermediate width, weight bits per parameter, and activation bits per element of a three-matrix gated MoE expert (gate, up, and down projections) under identical payload scope, excluding alignment and header padding (or substituting actual padded byte sizes).
+Pulling the compressed expert weights transfers $B_{\text{wt}} = 3dfw/8$ bytes, whereas shipping $m$ input activation rows and returning $m$ output rows transfers $B_{\text{act}}(m) = 2mda/8$ bytes.
+Canceling $d/8 > 0$, activation shipping transfers strictly fewer bytes than weight pulling if and only if
+\begin{equation}
+\label{eq:crossover}
+m < \frac{3 f w}{2 a}
+\end{equation}
+(\texttt{act\_ship\_pcie\_crossover}), with equality $m = 3fw/(2a)$ yielding a byte tie.
+For 4-bit weights ($w=4$) and BF16 activations ($a=16$), Eq.~\eqref{eq:crossover} becomes $m < \tfrac{3}{8} f$, giving strict final winning integer row counts of $m \le 191$ ($f=512$), $m \le 575$ ($f=1536$), and $m \le 767$ ($f=2048$), with first non-winning integer counts at 192, 576, and 768.
+For zero-stall latency hiding, two independent conditions must hold: (i) $\text{activation transfer} + \text{CPU compute} \le \text{hot GPU window}$ (\texttt{act\_time\_hidden}), and (ii) $\text{prediction} + \text{frame DMA} \le \text{current GPU computation}$ (\texttt{shadow\_ram\_frame\_zero\_stall\_overlap}), subject to a ready target buffer, valid lane masking (\texttt{shadow\_masked\_read}), and recovery of mispredicted misses.
+The companion counterexample \texttt{allocation\_wall} models a slot-budget capacity limit rather than synchronous allocation timing.
+\end{theorem}
+
+\paragraph{Formal Verification Scope.}
+The Lean~4.36.0 proofs check mathematical identities, 64-bit key injectivity, integer byte inequalities, and abstract schedule conditions over integers and rationals.
+They do not verify IEEE-754 rounding, CUDA warp scheduling, or physical PCIe arbitration; empirical parity, ULP, and SASS checks in Section~\ref{sec:eval} cover only the tested samples and inspected binaries.
+
+% ==============================================================================
+\section{System Architecture}
+\label{sec:arch}
+% ==============================================================================
+
+Figure~\ref{fig:moe2dense_arch} outlines the three coordinated runtime paths inside Haro Engine~\cite{tenorio2026haro}: high-multiplicity \texttt{Mih-MMA} execution, MVCC cross-stream KV page coalescing backed by two-tier host DRAM, and low-multiplicity activation shipping with double-buffered shadow overlap.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=1.15cm, inner sep=5pt},
+    hi/.style={box, fill=black!7, thick},
+    lo/.style={box, fill=black!2},
+    arr/.style={-{Stealth[length=2.2mm]}, thick}
+]
+% Left input node aligned with middle row (y = 2.35 cm)
+\node[hi, text width=3.1cm] (in) at (0, 2.35) {Concurrent Batch\\$C$ active streams\\$M$ routed tokens};
+
+% Top row (y = 4.70 cm): MoE-to-Dense
+\node[lo, text width=3.3cm] (aff) at (4.5, 4.70) {Affinity Regroup $\pi$\\(Prop.~\ref{prop:affinity_basis})\\Fixed-route tiles};
+\node[hi, text width=3.5cm] (mma) at (9.0, 4.70) {\texttt{Mih-MMA v2/v3}\\In-Reg Trellis Decode\\0~B FP16 Staging};
+\node[lo, text width=3.9cm] (wht) at (13.8, 4.70) {Orthogonal Basis\\$6 \to 2$ \texttt{WHT-128}\\$W\operatorname{diag}(\gamma)H^\top$ Fold};
+
+% Middle row (y = 2.35 cm): MVCC Coalesced KV + Two-Tier 1B DRAM
+\node[lo, text width=3.3cm] (mvcc) at (4.5, 2.35) {64-bit MVCC Key\\$\kappa(\text{origin},\ell,h,p)$\\(Prop.~\ref{prop:mvcc})};
+\node[hi, text width=3.5cm] (coal) at (9.0, 2.35) {Cross-Stream Coalesce\\Single PCIe DMA\\Broadcast to $C$ Slots};
+\node[lo, text width=3.9cm] (mem) at (13.8, 2.35) {Two-Tier 1B DRAM\\T1: $250{\times}4$M (40.14~GB)\\T2: $10{\times}100$M (2.34~GB)};
+
+% Bottom row (y = 0.0 cm): Activation-Shipping Opposite
+\node[lo, text width=3.3cm] (opp) at (4.5, 0.0) {Opposite Regime\\$m < 3fw/(2a)$\\(Thm.~\ref{thm:opposite})};
+\node[lo, text width=3.5cm] (ship) at (9.0, 0.0) {Ship $m$ Activations\\Host AVX2 \texttt{Q4\_128}\\Final win: 191/575/767};
+\node[lo, text width=3.9cm] (shad) at (13.8, 0.0) {Shadow Ping-Pong\\Double-Buffered DMA\\Overlap \& Recovery};
+
+% Clean orthogonal arrows routed strictly between columns (x = 2.25 cm)
+\draw[arr] (in.east) -- (2.25, 2.35) -- (2.25, 4.70) -- (aff.west);
+\draw[arr] (aff.east) -- (mma.west);
+\draw[arr] (mma.east) -- (wht.west);
+
+\draw[arr] (in.east) -- (mvcc.west);
+\draw[arr] (mvcc.east) -- (coal.west);
+\draw[arr] (coal.east) -- (mem.west);
+
+\draw[arr] (in.east) -- (2.25, 2.35) -- (2.25, 0.0) -- (opp.west);
+\draw[arr] (opp.east) -- (ship.west);
+\draw[arr] (ship.east) -- (shad.west);
+\end{tikzpicture}%
+}
+\caption{System architecture connecting high-multiplicity \texttt{Mih-MMA} execution (top), MVCC cross-stream KV page coalescing backed by two-tier addressable host DRAM (middle), and the activation-shipping opposite with double-buffered shadow overlap (bottom).}
+\label{fig:moe2dense_arch}
+\end{figure}
+
+\subsection{Zero-Materialization \texttt{Mih-MMA} Across CUDA and Apple Metal}
+\label{sec:mih_mma_arch}
+
+Our prior \texttt{MIH1} and \texttt{TQT} codec~\cite{tenorio2026mih1tqt} uses table-free ALU register decoding to avoid lookup-table thrashing during single-token GEMV.
+Here \texttt{kv4}, \texttt{kv5}, and \texttt{kv6} are codec labels whose wire payload rates including block metadata are 2.125, 2.625, and 3.125 bits per weight, respectively.
+When multiple tokens share an expert during prefill or concurrent decode, two-pass dequantize-then-BLAS writes an entire FP16 staging matrix to device memory and reads it back.
+\texttt{Mih-MMA v2/v3} removes that temporary materialization:
+\begin{itemize}
+ \item \emph{In-register trellis unpack into MMA fragments.} Each warp loads packed sub-byte trellis words (\texttt{TQT-kv4/kv5/kv6} and progressive \texttt{MIHP1} $3{+}1$ bitplanes) into registers, decodes codewords via bitwise ALU ops, and feeds Tensor Core \texttt{mma.sync} (CUDA \texttt{sm\_86}/\texttt{sm\_89}/\texttt{sm\_120}) or \texttt{simdgroup\_matrix} (Apple Metal~M4) instructions with zero temporary FP16 weight buffers. Wide-tile \texttt{Mih-MMA v3} widens CTA tiles to $k_{\text{CTA},M} \in \{64, 128\}$ with XOR-swizzled \texttt{ldmatrix.x4} activation staging.
+ \item \emph{Zero-spill CUDA SASS audit.} Inspected CUDA \texttt{Mih-MMA} binaries are verified via \texttt{cuobjdump} disassembly for 0~B stack frame, 0 spill bytes, 0~\texttt{LDL}, and 0~\texttt{STL} across the audited entries (CUDA disassembly audits do not cover Metal kernels).
+ \item \emph{Orthogonal basis persistence.} Applying Proposition~\ref{prop:affinity_basis}, \texttt{RMSNorm} runs in the blockwise \texttt{WHT-128} basis with consumer weights folded as $W \operatorname{diag}(\gamma) H^\top$, reducing per-layer transform calls from six to two in the specified graph.
+\end{itemize}
+
+\subsection{MVCC Page Coalescing and Per-Slot State Compaction}
+\label{sec:mvcc_arch}
+
+During multi-stream serving, concurrent slots sharing a prefix request overlapping cold \texttt{Splat-KV} pages from host DRAM~\cite{tenorio2026splatkv}.
+Tagging page requests with the 64-bit origin key $\kappa(\operatorname{origin}(g,p), \ell, h, p)$ lets the scheduler coalesce identical reads within a micro-batch into one PCIe transfer and broadcast the page to requesting slots; concurrent writes advance the generation and reject stale compare-and-swap attempts.
+Meanwhile, routed tokens are regrouped by expert ID and dispatched to \texttt{Mih-MMA} above a runtime floor (\texttt{HARO\_MIH\_MMA\_MIN\_TOK=32} on desktop multi-stream serving; prefill-only default on laptop single-stream serving).
+To scale slot capacity on 16~GB GPUs, per-slot state compaction (\texttt{HARO\_SLOT\_STATE\_MIH=1}) quantizes 30-layer Gated DeltaNet recurrent states to \texttt{Q8-128} (15,974,400~B standalone), bounds the per-slot hot \texttt{Splat-KV} ring, and shares batch scratch arenas across active streams.
+
+\subsection{Two-Tier Addressable Billion-Token Host DRAM}
+\label{sec:1b_arch}
+
+On a 64~GB host-RAM workstation, two complementary host-DRAM representations provide one billion \emph{addressable} tokens of working-set capacity per tier (these two representations index the same logical scale and are not summed):
+\begin{itemize}
+ \item \emph{Tier~1 (\texttt{HAROW100} demand-paged working sets):} 250 slots $\times$ 160,553,728~B = 40.138~GB (40.14~GB at two decimals; $154.76\times$ smaller than $250 \times 24.85$~GB unshared canonical archives).
+ \item \emph{Tier~2 (sleep-memory associative shards):} 10 shards $\times$ 233,832,448~B = 2.338~GB (2.34~GB at two decimals; $2{,}656.5\times$ smaller than unshared canonical archives), yielding 42,476,756,480~B (42.477~GB = 39.560~GiB; 42.48~GB at two decimals) when both tiers reside in DRAM simultaneously.
+\end{itemize}
+
+% ==============================================================================
+\section{Experimental Evaluation}
+\label{sec:eval}
+% ==============================================================================
+
+\subsection{Hardware Envelopes and Separate-Protocol Disclosure}
+\label{sec:eval_setup}
+
+We measured separate microbenchmarks, trace replays, analytical controller models, and live serving runs; each table row and subsection states the supplied model, implementation, comparator, and window fields for its protocol.
+Hardware platforms and enforced limits are:
+\begin{itemize}
+ \item \emph{Desktop Ampere GPU (RTX~3090 24~GB GDDR6X, \texttt{sm\_86}):} 250.00~W enforced NVML limit, 64~GB host RAM; serving cells ran at zero within-cell swap-outs (the broader multi-cell desktop host window recorded 160 host swap-out pages including initial startup, and the separate upstream \texttt{llama.cpp} qualification recorded positive swap deltas outside its passing ladder and isolation cells).
+ \item \emph{Mobile Ada GPU (Laptop RTX~4090 16~GB GDDR6, \texttt{sm\_89}):} 80.000~W enforced NVML limit (6,733 and 5,887 1-Hz NVML samples across the two main sweeps, max 79~$^\circ$C, zero cap breaches, zero WDDM host-paging warnings).
+ \item \emph{Unified-memory desktop (Apple Mac~Mini~M4 16~GB LPDDR5X, Metal):} 120~GB/s nominal unified memory monitored via \texttt{vm\_stat}; zero swap-out delta within each completed benchmark cell (with $+76$ and $+56$ outside-cell session swap pages disclosed in Section~\ref{sec:eval_metal}).
+ \item \emph{Workstation Blackwell GPU (RTX~PRO~6000 96~GB GDDR7, \texttt{sm\_120}):} 188 SMs, 128~MiB L2, standalone rotating device-memory pool $\ge 384.09$~MiB ($3\times$ L2 footprint; measured live D2D copy 1,463.94~GB/s, nominal 1,597.6~GB/s).
+ \item \emph{Cloud Trace / Microbenchmark GPU (NVIDIA~L4 24~GB):} Used separately for \texttt{OLMoE-1B-7B} routing traces (13.39~GB peak) and \texttt{Qwen3-4B} simulated-expert / \texttt{MIHP1} bitplane experiments (8.66~GB peak).
+\end{itemize}
+Live serving sweeps use greedy decoding (\texttt{seed=0}), $\texttt{max\_tokens}=131{,}072$, and repeat-1 disjoint prompts unless a fixed-token probe (e.g., 512 tokens) is noted explicitly; short fixed-token probes do not establish sustained $\ge 15$~s decode.
+Section~\ref{sec:eval_quality} reports a 111-call six-suite public pilot against an exact BF16 bank; public quality is never inferred from throughput, parity, or separate vision checks.
+
+\subsection{Standalone Rotating-Pool \texttt{Mih-MMA} Across Four Silicon Tiers}
+\label{sec:eval_kernel}
+
+Table~\ref{tab:kernel_sweep} separates each standalone rotating device-memory pool sweep by hardware tier, kernel version, shape, comparator, and denominator.
+Figure~\ref{fig:silicon_scaling} plots measured bandwidth utilization alongside the Theorem~\ref{thm:opposite} crossover counts.
+
+\begin{table}[t]
+\centering
+\caption{Audited standalone rotating device-memory pool \texttt{Mih-MMA} microbenchmarks across four architectures. Each row states its exact implementation, pool size (or notes where pool bytes were not logged separately), audited scope, bandwidth denominator, shape/comparator, and separate \texttt{RMSNorm} fold measurement. CUDA spill audits do not cover Apple Metal.}
+\label{tab:kernel_sweep}
+\begin{fittable}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Hardware & Audited Scope & Rotating-pool BW & Comparator, Shape \& $M$ & Folded \texttt{RMSNorm} & ScaleShift \\
+(Build / Pool) & (0-Spill SASS) & (\% Meas.\ / Nom.) & (Exact Paired Ratio) & (Separate Sweep) & Default \\
+\midrule
+Laptop 4090 (\texttt{sm\_89}) & 34 bench, 205 linked & \textbf{331.61~GB/s} (\texttt{v2} base $M{=}1$) & \texttt{v2} dense 9728$\times$2560 \texttt{kv4} $M{=}1/8/32$: $9.59/10.36/8.67\times$ & 0-diff (1M live; & OFF \\
+(80~W; v2 peak pool 231.93~MiB) & (separate scopes) & 84.8\% of 390.9 / 57.6\% nom. & \texttt{v3} 28/28 \texttt{kv4}, 26/28 \texttt{kv6} (39.5~TF) & $-17.6$~ms @ 64K) & \\
+\midrule
+Blackwell (\texttt{sm\_120}) & 58 audited (50 \texttt{v2}) & \textbf{752.6~GB/s} (\texttt{v2 kv6}) & \texttt{v2 kv4} 27/32 vs BLAS, 31/32 vs vec; & 1.6652$\times$ med & OFF \\
+(384.09~MiB pool) & (companion: 754.5) & 51.41\% of 1{,}463.9 / 47.11\% nom. & 9728$\times$2560 \texttt{kv4}: $4.518\times$ ($M{=}1$), $2.151\times$ ($M{=}32$) & (1.9983$\times$ @ 256) & \\
+\midrule
+RTX~3090 (\texttt{sm\_86}) & 73 bench, 48 linked & 375.46~GB/s (\texttt{v2}) & 9728$\times$2560 \texttt{kv6}: $6.719\times$ ($M{=}1$), $3.628\times$ ($M{=}32$); & 1.025--1.192$\times$ & OFF \\
+(250~W; v2 peak pool 64.94~MiB) & (separate scopes) & 44.7\% of 839.1 / 40.1\% nom. & \texttt{kv6} $M{\le}64$: 1.28--6.72$\times$; \texttt{kv4}: 1.27--9.12$\times$ & (comp.\ 1.12--1.26$\times$) & \\
+\midrule
+Apple~M4 (16~GB) & Metal (no CUDA & 55.8~GB/s (\texttt{v2}) & vs.\ Metal \texttt{v1} (all shapes): $1.44\text{--}1.93\times$ ($M{=}1$), & \textbf{3.78--3.96$\times$} & N/A \\
+(120~GB/s; pool unlogged) & SASS audit) & 46.5\% of 120~GB/s nom. & $1.34\text{--}2.02\times$ ($M{=}16\text{--}128$) & ($\max|\Delta|{=}3.81{\times}10^{-6}$) & \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\small]
+% Top Panel (a): Bandwidth utilization
+\node[anchor=west, font=\bfseries\small] at (0, 3.65) {(a) Standalone Rotating-Pool \texttt{Mih-MMA v2} Bandwidth Utilization};
+\draw[thick] (0, 0.45) -- (0, 3.25);
+\draw[thick] (0, 0.45) -- (9.6, 0.45);
+\foreach \x/\lbl in {0/0\%, 2.25/25\%, 4.50/50\%, 6.75/75\%, 9.00/100\%} {
+    \draw (\x, 0.40) -- (\x, 0.50);
+    \node[below, font=\scriptsize] at (\x, 0.36) {\lbl};
+}
+% 9.00 cm = 100%
+\fill[black!75] (0, 2.50) rectangle (7.632, 3.00);
+\node[right, font=\scriptsize] at (7.70, 2.75) {84.8\% of 390.9~GB/s meas.\ (331.6~GB/s)};
+\node[left, font=\scriptsize] at (-0.10, 2.75) {Laptop 4090 (80~W)};
+
+\fill[black!50] (0, 1.70) rectangle (4.627, 2.20);
+\node[right, font=\scriptsize] at (4.70, 1.95) {51.4\% of 1{,}463.9~GB/s meas.\ (752.6~GB/s)};
+\node[left, font=\scriptsize] at (-0.10, 1.95) {Blackwell 96~GB};
+
+\fill[black!30] (0, 0.90) rectangle (4.185, 1.40);
+\node[right, font=\scriptsize] at (4.26, 1.15) {46.5\% of 120~GB/s nominal bus (55.8~GB/s)};
+\node[left, font=\scriptsize] at (-0.10, 1.15) {Apple M4 (16~GB)};
+
+% Bottom Panel (b): Activation-shipping crossover (stacked cleanly below)
+\begin{scope}[yshift=-4.35cm]
+\node[anchor=west, font=\bfseries\small] at (0, 3.65) {(b) Byte Crossover $m < \tfrac{3}{8}f$ ($w{=}4$, $a{=}16$): First Non-Winning Integer Counts};
+\draw[thick] (0, 0.45) -- (0, 3.25);
+\draw[thick] (0, 0.45) -- (9.6, 0.45);
+\foreach \x/\lbl in {0/0, 2.25/200, 4.50/400, 6.75/600, 9.00/800} {
+    \draw (\x, 0.40) -- (\x, 0.50);
+    \node[below, font=\scriptsize] at (\x, 0.36) {\lbl};
+}
+% 9.00 cm = 800 rows -> 0.01125 cm/row
+\fill[black!30] (0, 2.50) rectangle (2.160, 3.00);
+\node[right, font=\scriptsize] at (2.24, 2.75) {192 first non-winner (final winner: 191; $f{=}512$)};
+\node[left, font=\scriptsize] at (-0.10, 2.75) {Qwen4-35B class};
+
+\fill[black!50] (0, 1.70) rectangle (6.480, 2.20);
+\node[right, font=\scriptsize] at (6.56, 1.95) {576 first non-winner (final winner: 575; $f{=}1536$)};
+\node[left, font=\scriptsize] at (-0.10, 1.95) {Qwen3-235B class};
+
+\fill[black!75] (0, 0.90) rectangle (8.640, 1.40);
+\node[right, font=\scriptsize] at (8.72, 1.15) {768 (final: 767; $f{=}2048$)};
+\node[left, font=\scriptsize] at (-0.10, 1.15) {DeepSeek-V3 class};
+\end{scope}
+\end{tikzpicture}%
+}
+\caption{(a) Audited standalone rotating-pool \texttt{Mih-MMA v2} bandwidth utilization (measured D2D denominators on CUDA; nominal 120~GB/s bus on Apple~M4; RTX~3090 reached 375.5~GB/s = 44.7\% measured D2D). (b) Exact Theorem~\ref{thm:opposite} byte crossover thresholds $m < 3fw/(2a)$ ($w{=}4$, $a{=}16$): bar endpoints mark the first non-winning integer counts (192, 576, 768), with strict final winning row counts at 191, 575, and 767.}
+\label{fig:silicon_scaling}
+\end{figure}
+
+On the 80~W Laptop RTX~4090, standalone \texttt{Mih-MMA v2} progressive base at $M=1$ reaches 331.61~GB/s (84.8\% of 390.86~GB/s measured copy, 57.6\% nominal) and dense \texttt{kv4} beats dequantize-then-cuBLAS by $9.59\times$ ($M=1$), $10.36\times$ ($M=8$), and $8.67\times$ ($M=32$).
+In a separate wide-tile \texttt{Mih-MMA v3} sweep (34 standalone bench entries and 205 linked entries inspected at zero spills), \texttt{v3} reaches 39.18~TFLOP/s (\texttt{kv4}) and 39.52~TFLOP/s (\texttt{kv6}), winning 28/28 \texttt{kv4} and 26/28 \texttt{kv6} cells against dequantize-then-cuBLAS, gaining $1.48\times$--$1.71\times$ over \texttt{v2} specifically on dense $9728 \times 2560$ \texttt{kv6} at $M \in \{128, 256\}$, and showing maximum absolute difference 0 against \texttt{v2} on the checked wide \texttt{split\_k=1} cells.
+On the 96~GB Blackwell GPU over a 384.09~MiB rotating pool (58 audited entries including 50 \texttt{v2}), \texttt{v2 kv6} reaches 752.6~GB/s (51.41\% of 1,463.94~GB/s measured, 47.11\% nominal; companion sweep reached 754.5~GB/s and 26/32 vs.\ BLAS), \texttt{v2 kv4} wins 27/32 cells against dequantize-then-cuBLAS ($4.518\times$ at $M=1$ and $2.151\times$ at $M=32$ on dense $9728 \times 2560$) and 31/32 against \texttt{mih\_fgemv2}, and folded \texttt{RMSNorm} reaches $1.6652\times$ median ($1.9983\times$ at $M=256$, $\max|\Delta| = 9.77 \times 10^{-4}$).
+On the 250~W RTX~3090 (73 standalone / 48 linked zero-spill entries), \texttt{v2} reaches 375.46~GB/s (44.7\% of 839.13~GB/s measured, 40.1\% of 936~GB/s nominal; separate companion sweep reached 400.5~GB/s = 42.8\% nominal, $1.30\times$--$7.78\times$, and fold $1.122\times$--$1.259\times$), beats dequantize-then-cuBLAS by $6.719\times$ ($M=1$) and $3.628\times$ ($M=32$) on dense $9728 \times 2560$ \texttt{kv6} ($1.282\times$--$6.719\times$ across $M \le 64$; \texttt{kv4} $1.269\times$--$9.118\times$), beats \texttt{mih\_fgemv2} by $1.22\times$--$1.40\times$ on wide dense $M=8$, and folds \texttt{RMSNorm} $1.025\times$--$1.192\times$ across eight shapes.
+On Apple~M4 Metal, \texttt{TQT-c2} FP32 error stays $\le 4.05 \times 10^{-6}$, \texttt{v2} beats Metal \texttt{v1} by $1.44\times$--$1.93\times$ ($M=1$) and $1.34\times$--$2.02\times$ ($M=16\text{--}128$), a separate progressive \texttt{MIHP1} check reaches $1.27\times$ at $M=128$ (4.25~bpw), and offline $\gamma$-folded \texttt{RMSNorm} runs $3.78\times$--$3.96\times$ faster ($\max|\Delta| = 3.81 \times 10^{-6}$).
+
+\subsection{Live CUDA Serving, Slot Compaction, and Upstream \texttt{llama.cpp} Portability}
+\label{sec:eval_cuda}
+
+Table~\ref{tab:cuda_live} reports paired live CUDA serving runs on \texttt{Qwen4-35B-A3B} across desktop (250~W RTX~3090) and mobile (80~W Laptop RTX~4090) GPUs with explicit full-window and loop-free rates, exact baselines, and scopes.
+On the 250~W RTX~3090, the bundled \texttt{Mih-MMA v2} + \texttt{AUTO\_MB} + MVCC change lifts $C=32 \times 64\text{K}$ novel decode $1.506\times$ ($103.56 \to 155.93$~tok/s full and loop-free, $4.0878\times$ coalescing, 21.16\% fewer loads).
+On $C=32 \times 64\text{K}$ edit decode, the first sweep rises from 112.51 to 181.59~tok/s full ($+61.40\%$) and 116.78 to 221.57~tok/s loop-free ($+89.73\%$) at $3.5305\times$ coalescing (the $4.8851\times$ ratio belongs to the companion novel cell); on the second scheduler sweep, edit decode moves from 113.87 (OFF) to 188.78 (prior enabled build) and 169.85~tok/s (new scheduler) full, and 118.02 to 230.51 and 200.25~tok/s loop-free.
+On $C=48 \times 512\text{K}$ novel decode, full aggregate rises $72.51 \to 91.48$~tok/s (sum of individual stream rates $63.20 \to 74.18$~tok/s, $+17.37\%$; all-48 simultaneous overlap windows lasted 12.163~s and 9.499~s while \texttt{Mih-MMA} alone ran 284.634~s; two distinct enabled configs saved 125.09 and 141.22~GiB), and on $C=64 \times 64\text{K}$ edit decode, full rises $66.31 \to 76.88$ and loop-free rises $69.67 \to 88.97$~tok/s ($+27.70\%$ applies strictly to loop-free).
+Across eight enabled desktop cells ($C=16\text{--}64$), 155,299,662 page requests saved 1,708,073.10 receipt-MB (1,668.04~GiB = 1.7910~TB binary-to-decimal; restricting to $C=32\text{--}64$ gives 146,899,126 requests and 1,622.72~GiB = 1.7424~TB).
+A separate MVCC integrity gate covering 11,127,450 requests, a 15.074~ms generation commit, and four 512-token comparisons verified zero cross-generation leaks within that gate.
+
+On the 80.000~W Laptop RTX~4090 (repeat-1, seed-0, natural EOS on all three \texttt{v3} prefill cells), \texttt{Mih-MMA v3} lifts prefill over the OFF timing baseline across 64K ($1{,}515.2 \to 2{,}083.2$~tok/s, $1.3749\times$; \texttt{v2} 2,002.9; \texttt{v3} decode 141.48 full/LF over 30.15~s; cold TTFT 79.58 vs.\ 79.65~s; warm 256.3 vs.\ 234.2~ms), 256K ($1{,}379.3 \to 1{,}806.1$~tok/s, $1.3094\times$; \texttt{v2} 1,742.3; decode 145.18 over 22.30~s; cold 222.34 vs.\ 249.19~s; warm 291.6 vs.\ 206.0~ms), and 1M ($1{,}431.3 \to 2{,}436.1$~tok/s, $1.7020\times$; \texttt{v2} 2,316.8; decode 84.03 over 57.44~s; measured cold TTFT drops 312.23~s from 896.13 to 583.90~s; warm 426.3 vs.\ 449.5~ms), with 512/512 zero-diff output parity verified against \texttt{v2} (not OFF).
+Orthogonal \texttt{WHT-128} persistence checked 2,706, 3,997, and 4,173 positions across separate comparisons (with a local 17.6~ms warm turn-2 delta at 64K).
+At matched $C=8 \times 64\text{K}$, whole-slot compaction shrinks slot footprint $4.34\times$ ($266.2 \to 61.4$~MiB/slot, raising resident model layers from 36/40 OFF to 40/40 ON and lifting full $66.74 \to 99.28$ and loop-free $90.42 \to 133.01$~tok/s); using a tighter hot ring (51.2~MiB/slot, $5.20\times$ relative to that different uncompacted $C=8$ baseline) scales concurrency on 16~GB VRAM through $C=16$ (113.46 full / 163.46 LF; $1.81\times$ vs.\ uncompacted $C=8$ OFF LF with changed layer residency), $C=24$ (102.01 / 138.96), and two distinct $C=32 \times 64\text{K}$ runs (37/40 layers resident, 32/32 EOS): \texttt{hot=640} with \texttt{v0.6} (2,075,163 tokens: 92.44 full / 143.96 LF, $5.0112\times$ coalescing, 707.33~GiB saved, 617.8~MiB free) and \texttt{hot=512} with \texttt{v0.9} at 832~MiB reserve (94.03 full / 139.70 LF, $4.7693\times$ coalescing, 711.1~MiB free).
+With all 40/40 model layers in VRAM and cold KV pages tiered in host RAM (zero WDDM paging, 100\% EOS, \texttt{--prompt-cache 4}), ultra-long multi-stream serves $C=2 \times 1\text{M}$ (2,100,120 tokens: 72.81 full / 73.87 LF, 5.077~s warm TTFT, 2,003.1~MiB free), $C=3 \times 512\text{K}$ (1,576,719 tokens: 89.31 / 88.07, 5.146~s warm, 2,073.1~MiB free), and $C=4 \times 512\text{K}$ (2,102,581 tokens: 82.67 / 76.95, 9.771~s warm, 235.7~GiB saved at $2.82\times$, 1,939.1~MiB free).
+Compact \texttt{Vortex-D v0.9} trims 28.0~MiB of drafter VRAM ($236.7 \to 208.7$~MiB): at $C=32 \times 64\text{K}$ (\texttt{hot=512}) full throughput rises $91.32 \to 93.50$ while loop-free dips $140.94 \to 139.53$~tok/s, whereas at $B=1$ \texttt{v0.9} is down 11.66\% ($163.86 \to 144.76$, i.e., \texttt{v0.6} is 13.19\% faster) and at $C=2 \times 512\text{K}$ full/LF drop from $47.04/81.90$ to $40.86/73.57$~tok/s.
+
+\begin{table}[t]
+\centering
+\caption{Audited live CUDA serving runs on \texttt{Qwen4-35B-A3B} (enforced power limits, explicit full vs.\ $\ge 15$~s loop-free aggregate rates, matched baselines, and distinct $C{=}32$ / ultra-long rows; ``---'' indicates no $\ge 15$~s all-stream loop-free window). Live Blackwell pairs are excluded pending matching baseline/candidate receipts.}
+\label{tab:cuda_live}
+\begin{fittable}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Hardware (Limit) & Workload \& Exact Config & Full Agg (tok/s) & Loop-Free Agg & PCIe / Mem / Scope \\
+\midrule
+RTX~3090 (250~W) & $C{=}32{\times}64\text{K}$ Novel (OFF$\to$new) & $103.56 \to \mathbf{155.93}$ & $103.56 \to \mathbf{155.93}$ & $1.506\times$; $4.09\times$ coal.; $-21.2\%$ loads \\
+RTX~3090 (250~W) & $C{=}32{\times}64\text{K}$ Edit (sweep 1 OFF$\to$ON) & $112.51 \to \mathbf{181.59}$ & $116.78 \to \mathbf{221.57}$ & $+61.4\%$ / $+89.7\%$; $3.53\times$ coal. \\
+RTX~3090 (250~W) & $C{=}48{\times}512\text{K}$ Novel (OFF$\to$ON) & $72.51 \to \mathbf{91.48}$ & --- & 12.2/9.5~s ovl.; sum $63.2{\to}74.2$; 125/141~GiB \\
+RTX~3090 (250~W) & $C{=}64{\times}64\text{K}$ Edit (OFF$\to$new) & $66.31 \to \mathbf{76.88}$ & $69.67 \to \mathbf{88.97}$ & $+27.7\%$ LF; 1.791~TB (8 cells) \\
+\midrule
+Laptop 4090 (80~W) & 64K / 256K / 1M \texttt{v3} (Prefill vs OFF) & 141.5 / 145.2 / 84.0 (dec) & 141.5 / 145.2 / 84.0 (dec) & Pf $2{,}083/1{,}806/\mathbf{2{,}436}$ ($1.702\times$); $-312.2$~s @ 1M \\
+Laptop 4090 (80~W) & $C{=}8{\times}64\text{K}$ Matched Compact ($4.34\times$) & $66.74 \to \mathbf{99.28}$ & $90.42 \to \mathbf{133.01}$ & $266.2 \to 61.4$~MiB/slot; 36/40 OFF $\to$ 40/40 ON \\
+Laptop 4090 (80~W) & $C{=}32{\times}64\text{K}$ (\texttt{hot=640}, \texttt{v0.6}) & 92.44 & \textbf{143.96} & $5.01\times$ coal.; 707.3~GiB; 617.8~MiB free \\
+Laptop 4090 (80~W) & $C{=}32{\times}64\text{K}$ (\texttt{hot=512}, \texttt{v0.9} 832M) & \textbf{94.03} & 139.70 & $4.77\times$ coal.; 711.1~MiB free; 32/32 EOS \\
+Laptop 4090 (80~W) & $C{=}2{\times}1\text{M}$ (2.10M; 40/40 model) & 72.81 & \textbf{73.87} & 5.08~s warm; 63.4~GiB; 2{,}003~MiB free \\
+Laptop 4090 (80~W) & $C{=}3{\times}512\text{K}$ (1.58M; 40/40 model) & \textbf{89.31} & \textbf{88.07} & 5.15~s warm; 90.6~GiB; 2{,}073~MiB free \\
+Laptop 4090 (80~W) & $C{=}4{\times}512\text{K}$ (2.10M; 40/40 model) & 82.67 & 76.95 & 9.77~s warm; 235.7~GiB; 1{,}939~MiB free \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{Upstream Portability: Opt-In \texttt{-cts q8\_0} Recurrent-State Compaction in \texttt{llama.cpp}.}
+To verify portability outside our custom serving runtime, we ported standalone opt-in \texttt{Q8\_0} quantization of Gated DeltaNet recurrent state $S$ (\texttt{-cts q8\_0}, \texttt{f32} default, 13 files plus C++ unit tests) onto unmodified upstream \texttt{llama.cpp} (\texttt{e3f4539}~\cite{llamacpp}) and qualified it on a 250.00~W configured RTX~3090 (24,126~MiB usable VRAM, 4K context/slot, \texttt{-ctk q4\_0 -ctv q4\_0}, repeat-1, seed-0; NVML export covered 90.01~s within longer 415.6/586.6~s phases; Table~\ref{tab:llamacpp_cts_q8}).
+On \texttt{Ornith-1.5-35B-Q4\_K\_M} (30 GDN + 10 attention layers), \texttt{-cts q8\_0} compresses standalone recurrent state $S$ by exactly $64/17 = 3.765\times$ ($62{,}914{,}560 \to 16{,}711{,}680$~B, i.e., $60.00 \to 15.9375$~MiB/slot, distinct from the $4.34\times$ whole-slot ratio above; SQNR 49.76~dB, $\max|\Delta| = 0.003047$; host context checkpoints shrink $3.35\times$ from 62.81 to 18.75~MiB).
+Default-OFF and explicit \texttt{-cts f32} match unmodified upstream 512/512 tokens with 20,486~MiB VRAM ($-0.132\%$ and $-0.077\%$ on fixed probes).
+Enabled \texttt{-cts q8\_0} is lossy (matching 30/512 tokens vs.\ \texttt{f32}, first diff at index 27; local 16-chunk diagnostic $\Delta\text{PPL} = +0.0031$: $4.7155 \pm 0.1865$ vs.\ $4.7124 \pm 0.1858$, mean KLD 0.0317, 94.12\% same Top-1, 8/8 EOS---a local diagnostic that does not establish public benchmark quality).
+Tested passing concurrency doubles from $C=32$ to $C=64$ (intermediate counts not measured): both \texttt{f32} and \texttt{-cts f16} hit VRAM OOM at $C=64$, whereas \texttt{-cts q8\_0} completes $C=64$ (256K aggregate context) in 23,480~MiB VRAM (1,020.0~MiB recurrent $S$, saving 2,820.0~MiB vs.\ \texttt{f32}), sustaining 438.74~tok/s aggregate full and loop-free (8.61~tok/s per stream over 57.033~s, 64/64 EOS, 2,853.68~ms mean cold / 1,777.50~ms mean warm TTFT). Passing ladder and isolation cells recorded zero swap-outs. Separate \texttt{f32}, \texttt{f16}, and \texttt{Q8} diagnostic runs recorded 4,330, 4,383, and 3,538 host swap-out pages. The failed \texttt{f16} $C=64$ cell recorded four.
+At matched $C=32$, aggregate throughput trades off from 541.11 (\texttt{f32}) to 389.23~tok/s (\texttt{q8\_0}). Recurrent state alone saves 1,410~MiB at $C=32$. Active VRAM fell by 1,412~MiB.
+Real-VRAM nonzero-slot erasure ($C=4$, erasing slot 2) yields 0/832 diffs against clean \texttt{Q8} single-slot references, and a separate BF16 multimodal projector smoke check passed on \texttt{Qwen4-35B-A3B} (human submission authorized; neither upstream acceptance nor Apple Metal qualification is established here).
+
+\begin{table}[t]
+\centering
+\caption{Head-to-head RTX~3090 qualification (250~W configured limit, 4K/slot, \texttt{-ctk q4\_0 -ctv q4\_0}) of opt-in \texttt{-cts q8\_0} recurrent-state compaction on unmodified upstream \texttt{llama.cpp@e3f4539}. A dash (``---'') denotes no separate measurement. Compacting recurrent $S$ by $3.765\times$ ($64/17$) doubles tested passing concurrency from $C{=}32$ to $C{=}64$ while trading matched-$C{=}32$ speed for VRAM capacity.}
+\label{tab:llamacpp_cts_q8}
+\begin{fittable}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Upstream Arm (\texttt{-cts}) & Standalone $S$ / Slot & 16-Chunk PPL ($\Delta$) & $C{=}32$ VRAM / Agg & $C{=}64$ (256K) & $C{=}64$ Agg (Stream) & Parity \& Scope \\
+\midrule
+Unmodified \texttt{f32} & 60.00~MiB ($1.000\times$) & 4.7124 (ref) & 23{,}314~MiB / \textbf{541.11} & VRAM OOM & --- & Upstream baseline \\
+Patched (default OFF) & 60.00~MiB ($1.000\times$) & --- & --- & --- & --- & \textbf{512/512} vs.\ ref (fixed probe) \\
+Patched \texttt{-cts f16} & 30.00~MiB ($2.000\times$) & 4.6866 ($-0.0258$) & 22{,}352~MiB / 441.89 & VRAM OOM & --- & KLD 0.0278; 42/512 \\
+\textbf{Patched \texttt{-cts q8\_0}} & \textbf{15.94~MiB ($3.765\times$)} & 4.7155 ($+0.0031$) & \textbf{21{,}902~MiB} / 389.23 & \textbf{PASS (23{,}480)} & \textbf{438.74} (8.61) & Lossy (30/512); 0/832 erase \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Component Dual-Codec Crossover, Modeled DDR4 Bounds, and Trace Replays}
+\label{sec:eval_opposite}
+
+\paragraph{Live Component Dual-Codec Crossover on PCIe Gen4 x8.}
+Table~\ref{tab:dual_codec} reports live \emph{component} microbenchmarks (not whole-model generation) across four expert sizes on the 80.000~W laptop (measured PCIe Gen4 x8 H2D 11.135~GB/s, D2H 11.988~GB/s, 8 host threads).
+At one row ($m_e=1$), the activation-shipping wall crossover is bracketed empirically between 835,584~B (0.89$\times$) and 4,055,040~B (2.04$\times$); linear interpolation estimates $1.102$~MB at $m_e=1$, $6.597$~MB at $m_e=4$, and $2.848$~MB for the 0.25~ms double-buffered stall curve.
+Crucially, host CPU codec throughput separates the two tiers: 8-thread AVX2 \texttt{Q4\_128} streams DDR5 at 19.58--34.56~GB/s (max abs error vs.\ FP64 across the four one-row shapes: 0.0009995, 0.001144, 0.0009715, and 0.001528), reaching $2.57\times$ ($0.8553$ vs.\ $2.1985$~ms) on 18,800,640~B \texttt{DeepSeek-V4.1-Flash} experts while shrinking PCIe bytes $1{,}808\times$ ($18{,}800{,}640 / 10{,}400$~B Q8 round-trip; $2.07\times$ = $2.1261 / 1.0260$~ms in separate four-row activation shipping, and up to eight rows hidden under 2.40~ms of GPU compute).
+By contrast, paired host CPU \texttt{MIH1 TQT-c2} runs at 1.84--3.67~GB/s ($0.259\times$--$0.396\times$ vs.\ weight pulls) and remains OFF on CPU.
+In a separate 8-token, zero-overfetch 40-layer component test on the 18.80~MB shape (761.201~MB total span), deterministic \texttt{Engram O(1)} overlap lowers latency from 171.949 to 116.341~ms ($1.478\times$, hiding an 81.84\% DMA time fraction with 320/320 hits and zero fence rejects).
+
+\begin{table}[t]
+\centering
+\caption{Live PCIe Gen4 x8 (H2D 11.135~GB/s, D2H 11.988~GB/s) component microbenchmarks on the 80.000~W Laptop RTX~4090. All transfer sizes use decimal bytes/MB. Separate four-row activation shipping on the 18.80~MB shape reached $2.07\times$ ($2.1261 / 1.0260$~ms).}
+\label{tab:dual_codec}
+\begin{fittable}
+\begin{tabular}{@{}rcccccc@{}}
+\toprule
+Pull Bytes & Host \texttt{Q4} & \texttt{Q4} vs.\ Pull & Q8 Byte & Host \texttt{TQT} Q8 & $K{=}4$ Frame & 40L Span \\
+(Decimal) & Bytes & (1-Row Wall) & Cut & vs.\ Pull (1-Row) & Overlap & Ratio \\
+\midrule
+835{,}584 & 1{,}671{,}168 & 0.89$\times$ (OFF) & 201$\times$ & 0.2591$\times$ (OFF) & 1.4764$\times$ & 1.1292$\times$ \\
+4{,}055{,}040 & 4{,}177{,}920 & \textbf{2.04$\times$} & 780$\times$ & 0.2930$\times$ (OFF) & \textbf{2.5414$\times$} & 1.2413$\times$ \\
+8{,}110{,}080 & 8{,}355{,}840 & \textbf{2.44$\times$} & 975$\times$ & 0.3275$\times$ (OFF) & 1.8411$\times$ & 1.4340$\times$ \\
+18{,}800{,}640 & 18{,}800{,}640 & \textbf{2.57$\times$} & \textbf{1{,}808$\times$} & 0.3962$\times$ (OFF) & 1.3821$\times$ & \textbf{1.4780$\times$} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{Modeled DDR4 Memory-Controller Bounds (63 Additional Lean~4.36.0 Theorems).}
+Our separate 63-theorem Lean~4.36.0 DDR4 suite (45 positive, 18 counterexamples, zero \texttt{sorry}, 18/18 inverted mutations rejected, replayed by \texttt{leanchecker}) models bank conflicts, read/write turnaround, and dual-/quad-channel crossover thresholds under stated timing assumptions (no live DDR4 throughput was measured).
+In a 128-burst (8,192-byte) one-bank alternating-row example, sorting requests into two 64-burst runs cuts controller service time from 7,916 to 972 clocks at DDR4-2666 ($8.1440\times$) and 9,446 to 1,112 clocks at DDR4-3200 ($8.4946\times$); keeping read/write turnaround overhead strictly below 5\% requires batching at least 74 cache lines per direction at DDR4-2666 and 86 lines at DDR4-3200 (practical starting epoch: 128 lines per channel per direction).
+Calibrating setup offset $F = 84.20\,\mu\text{s}$ from the laptop one-row timing at 38~GB/s dual-channel DDR4 and 12/24~GB/s links gives modeled first winning one-row \texttt{Q4} pull sizes of 1,491,926~B and 5,513,208~B under optimistic bandwidth-bound CPU execution (rising to 2,007,851~B and 120,907,788~B under the measured one-row CPU cap; quad-channel 76~GB/s lowers bandwidth-bound thresholds to 1,212,190~B and 2,968,651~B).
+A 3-bit host codec (\texttt{Q3}, 23.53\% fewer bytes, conditional 30.77\% bandwidth-only ceiling) outperforms \texttt{Q4} only if its effective byte rate exceeds $\tfrac{13}{17}$ of \texttt{Q4}'s rate ($>29.06$~GB/s at 38~GB/s DDR4; $>58.12$~GB/s at 76~GB/s).
+
+\paragraph{Desktop Component Validation, Real-\texttt{OLMoE} Traces, and Simulated-Expert Scaling.}
+Table~\ref{tab:opposite_silicon} summarizes desktop PCIe Gen4 silicon (RTX~3090, 24.16~GB/s H2D, 26.31~GB/s D2H, 6 vCPUs, 1.536~MB \texttt{kv6} experts), real \texttt{OLMoE-1B-7B-0125-Instruct} traces ($L=16, E=64, \text{top-}8$, L4 13.388~GB peak), \texttt{Qwen3-4B} simulated-expert scaling (L4 8.656~GB peak), and mobile negative controls.
+On desktop silicon, a separate FP32 wire check matches cuBLAS to $\max|\Delta| = 8.94 \times 10^{-7}$, while the timed one-row activation-shipping arm records $\max|\Delta| = 0.006517$ (mean 0.0006781), completing in 0.0866 vs.\ 0.0983~ms ($\approx 1.14\times$, $150.0\times$ fewer PCIe bytes: 10,240 vs.\ 1,536,000~B).
+At most 32 tested rows fit under a 0.80~ms GPU window (switching to shadow overlap at 64 rows; the 149-row byte bound assumes 3.125~bpw).
+Defining stall reduction as $1 - \text{exposed}/(\text{scattered total} - \text{GPU time})$, double-buffered shadow overlap reduces cold-expert DMA stall by 84.4\%--97.4\% (e.g., $1 - 0.0137/(3.0888 - 2.5543) = 97.4\%$, corresponding to total layer speedup $3.0888 / 2.5680 = 1.20\times$, $1.17\times$--$1.20\times$ overall) and \texttt{Splat-KV} stall by 94.3\%--96.4\% ($1.18\times$--$1.19\times$ total) with zero fence rejections across all 10 tested cases.
+
+On real \texttt{OLMoE-1B-7B} routing traces, multi-token affinity pooling (\texttt{S3\_k8}, 256 tokens, $\text{MB}=8$) cuts expert loads 34.08\% ($1.138\times$ wall), whereas a separate single-token $\text{MB}=16$ scheduler cuts loads 17.67\% ($0.979\times$ wall); at $H=50\%$ hot VRAM (88.32\% hit rate), calculated cold transfer-byte ratios reach $1{,}425.3\times$ vs.\ Q4 and $5{,}528.4\times$ vs.\ BF16.
+Using causal lookahead (\texttt{P0\_naive}, median $\rho = 0.9758$, $r=8$ recall 98.33\% vs.\ 25.00\% random baseline on the matching grid), cold \emph{invocation} coverage reaches 70.65\% at $H=50\%, r=8$ (61.60\% unique-expert coverage; modeled speedup $5.93\times$) and 97.79\% at $H=75\%, r=8$ (97.13\% unique-expert; modeled speedup $48.52\times$ from unrounded times), while $H=75\%, r=16$ reaches 100.0\% invocation coverage (modeled denominator rounds to zero; no finite speedup claimed).
+On held-out \texttt{OLMoE-1B-7B} routing traces, two-layer-ahead recall rose from 0.791321 to 0.809583 with a ridge map, a gain of 1.83 percentage points.
+A placebo scored 0.125353, and the 1.096-fold reduction in misses fell below our promotion criterion (no promotion on this trace; zero-FLOP \texttt{P0\_naive} reached 95.14\% at $r=8$ and 98.24\% at $r=16$, with simulated DMA estimates of $3.011\times$ vs.\ $2.857\times$, kept separate from the earlier dense orthogonal proxy).
+Separately on NVIDIA~L4, pairing \texttt{Qwen3-4B} routing traces with a simulated $1024 \times 1024$ expert workload achieves $-50.11\%$ loads and $1.358\times$ wall ($20.840 / 15.344$ including scheduling) at $C=128, \text{MB}=8$ on workload \texttt{W1} ($-24.46\%$ at $\text{MB}=16$; no universal $C \ge 96$ crossover because \texttt{W2} at $C=96, \text{MB}=8$ stays below $1\times$), while \texttt{MIHP1} $3{+}1$ bitplane promotion ($3.125 \to 3.375$~bpw at $p=25\%$) yields leverage gains spanning 5.30--12.21 percentage points (mean 7.50 percentage points; \texttt{L35\_gate\_proj} 37.80\% vs.\ 25.59\%; multiply-vs-dequant max diff $2.14 \times 10^{-4}$).
+
+\begin{table}[t]
+\centering
+\caption{Desktop PCIe Gen4 component timings, real-\texttt{OLMoE-1B-7B} trace replays (NVIDIA~L4), simulated-expert affinity/\texttt{MIHP1} checks (L4), and mobile PCIe Gen4 negative controls.}
+\label{tab:opposite_silicon}
+\begin{fittable}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Platform / Model & Component or Trace Config & Baseline $\to$ Tested & Bytes / Stall / Ratio & Parity / Status \\
+\midrule
+RTX~3090 (250~W) & Act-Ship 1-Row (\texttt{kv6} 1.536~MB) & $0.0983 \to \mathbf{0.0866}$~ms & $\approx 1.14\times$ / $150.0\times$ bytes & $0.00652$ timed ($8.94{\times}10^{-7}$ FP32) \\
+RTX~3090 (250~W) & Shadow Frame (Experts / \texttt{Splat-KV}) & $3.089 \to 2.568$~ms (1.20$\times$) & 84.4--97.4\% / 94.3--96.4\% stall & 0 fence rejects (10 cases) \\
+\midrule
+L4 (\texttt{OLMoE-1B-7B}) & \texttt{S3\_k8} Affinity / $H{=}50\%$ Calc. & $-34.1\%$ loads ($1.138\times$) & Calc.\ $1{,}425\times$ Q4 / $5{,}528\times$ BF16 & \texttt{MB16} $-17.7\%$ ($0.979\times$) \\
+L4 (\texttt{OLMoE-1B-7B}) & Modeled Hybrid (\texttt{P0\_naive}, $r{=}8$) & 70.65\% / 97.79\% inv.\ cov. & Modeled $5.93\times$ ($H50$) / $48.52\times$ ($H75$) & $r{=}16$: 100\% cov.\ (no finite ratio) \\
+L4 (\texttt{OLMoE-1B-7B}) & $L{\to}L{+}2$ Ridge Control (No Promo.) & $0.7913 \to 0.8096$ ($1.83$~pp) & $1.096\times$ miss cut; placebo 0.1254 & Below promotion bar \\
+L4 (\texttt{Qwen3-4B} sim.) & $C{=}128$ \texttt{W1} Sim.\ \& \texttt{MIHP1} $3{+}1$ & $-50.1\%$ loads ($1.358\times$) & Leverage 5.30--12.21~pp (mean 7.50) & \texttt{W2} $C{=}96 < 1\times$; $2.14{\times}10^{-4}$ \\
+\midrule
+Laptop 4090 (80~W) & Single-Span DMA (\texttt{Splat-KV} 18~KB) & $0.0438\text{--}0.1687 \to 0.0141\text{--}0.0577$~ms & $2.01\text{--}4.22\times$ DMA speedup & 0 fence rejects (15 tests, 3 loads) \\
+Laptop 4090 (80~W) & Live $H{=}50\%$ Shadow / Comb.\ (Neg.) & $45.85 \to 14.84$ / $9.41$~tok/s & Both cancelled; 275.9~GB (comb.) & Shadow 512*; comb.\ \textbf{103/512} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Apple~M4 Metal Serving, Zero-Copy UMA Microbenchmarks, and Multi-Stream Ceilings}
+\label{sec:eval_metal}
+
+On 16~GB Apple~M4 (120~GB/s nominal unified memory), Table~\ref{tab:metal_m4} reports single-stream long-context serving, zero-copy UMA expert microbenchmarks, and compact-drafter multi-stream limits.
+On fixed 512-token probes (short durations of 11.100~s and 12.324~s, not sustained $\ge 15$~s decode), the tuned \texttt{Mih-MMA v2.1} candidate reaches 46.034~tok/s on \texttt{short\_math} ($1.518\times$ over the 30.322~tok/s drafter-free target \texttt{T1\_target} at 11.096~GiB RSS; the 23.564~tok/s, 10.484~GiB baseline had drafting enabled; candidate RSS 10.835~GiB) and 41.463~tok/s on \texttt{code\_fn} (512/512 parity was checked on the OFF path and does not certify the fastest arm).
+Across separate single-stream context runs (64K through 1M: 1,041,987 input positions inside a 1,048,576 limit), peak RSS stays $\le 11.105$~GiB with zero swap-out delta within each measured cell (+76 pages across the session).
+Mixed \texttt{K=Q8\_0 / V=Q4\_0} Flash Attention gives $2.462\times$ KV compaction (distinct from $3.012\times$ for \texttt{K=Q8\_0 / V=TQT}; a 4,096-position probe yields cosine 0.995407 and $\max|\Delta| = 0.1195$), chunk compaction runs $4.18\times$ faster ($495.5 \to 118.5$~ms), and shadow overlap counts 64.83\% (32,812/50,614; 62.6\% at 1M; 6,328 invariant checks, neither proving output equivalence).
+At 1M context, turn~1 completes naturally (23.89~tok/s, 166.98~tok/s cold prefill, 11.027~GiB RSS), whereas warm turn~2 (2.38~s TTFT) reaches the length cap.
+A separate Native Vision~(BF16) check runs at 11.157~GiB RSS with zero FP16 downcasts.
+
+In a separate zero-copy UMA microbenchmark ($\ge 64$~MB cold ring, \texttt{MTLStorageModeShared} with 0~B copied, \texttt{NEON} vs.\ Metal relative $L_1$ 0.0037--0.0041, zero session swaps, different byte layouts from Table~\ref{tab:dual_codec}), pipelined Metal \texttt{MIH1} completes an 18,801,552~B \texttt{Q4} / 9,685,648~B \texttt{MIH1} \texttt{DeepSeek-V4.1-Flash} expert in 200.48~$\mu$s (166.86~$\mu$s GPU) versus 232.27~$\mu$s for 6-thread ARM64 \texttt{NEON} (80.95~GB/s)---$3.61\times$ and $3.11\times$ faster than a modeled 723.14~$\mu$s PCIe Gen4 x16 (26~GB/s) transfer stall alone.
+For small 836,352~B / 430,848~B experts, single-thread \texttt{NEON} (27.38~$\mu$s) beats pipelined Metal \texttt{MIH1} (51.71~$\mu$s) by $1.89\times$; deterministic \texttt{Engram O(1)} achieves 320/320 hits at 0.91~ns/query.
+
+Finally, in a separate multi-stream CoW serving configuration pairing compact \texttt{Vortex-D v1.0} (Metal trunk reduced by 74.31~MiB from 204.41 to 130.10~MiB vs.\ 63.31~MiB file-size difference; 512/512 restart repeatability, while vs.\ no-draft FP32 fixed probes match 512/512 and 260/512 with first diff at index 258---not globally lossless; separate BF16 vision test passed), $C=10 \times 64\text{K}$ (657,195 live tokens) sustains 41.373~tok/s aggregate (40.264 wall-time aggregate, 4.725/stream, 10/10 EOS, 11.105~GiB RSS, 537~MiB Metal free), whereas $C=12 \times 64\text{K}$ (796,541 tokens) drops to 11/12 EOS (36.945 full / 35.368 LF).
+At 512K per slot, $C=3 \times 512\text{K}$ (1,571,720 live tokens) sustains 33.547~tok/s aggregate (33.224 wall-time, 11.984/stream, 3/3 EOS, 11.097~GiB RSS, 289~MiB Metal free), whereas $C=4 \times 512\text{K}$ exhausts Metal memory (0~MiB free, 0/4 EOS).
+The first $C=10$ launch aborted on $+56$ swap pages before the clean rerun; all completed cells recorded zero within-cell swap deltas (no session-wide zero-swap or absolute physical maximum is claimed).
+
+\begin{table}[t]
+\centering
+\caption{Apple~M4 16~GB Metal single-stream probes/contexts (top, +76 session pages outside cells), zero-copy UMA expert microbenchmark (middle, modeled PCIe4 comparison), and multi-stream CoW ladder with compact \texttt{Vortex-D v1.0} (bottom, +56 pages on aborted first $C{=}10$ attempt; 0 within-cell swap delta across all completed cells).}
+\label{tab:metal_m4}
+\begin{fittable}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Apple~M4 Run / Scope & Live Toks / Bytes & Agg (Wall-Agg) / Stream & Cold / Warm (s) & EOS / RSS & Notes \& Limits \\
+\midrule
+Short Probe (\texttt{short\_math}, 11.1~s) & 512-tok probe & \textbf{46.03} (vs 30.32 no-drf) & --- & 10.84~GiB & Fixed probe; not sustained \\
+Single-Stream 64K / 256K / 512K & 60K / 257K / 519K & 26.36 / 25.75 / 25.73 & Warm 1.83 / 1.96 / 2.18 & 11.10~GiB & 256K T2: 30.41~tok/s \\
+Single-Stream 1M (1,041,987 in) & 1.04M (1.05M lim) & 23.89 (166.98 cold pf) & Warm 2.38 (hits cap) & 11.03~GiB & T1 natural EOS; T2 cap \\
+\midrule
+UMA Small (836~KB / 431~KB) & 0~B UMA copy & \textbf{27.38~$\mu$s} \texttt{NEON} vs 51.7~$\mu$s & 32.2~$\mu$s mod.\ PCIe4 & 0 swaps & \texttt{NEON-1T} wins ($1.89\times$) \\
+UMA \texttt{DeepSeek-V4.1} (18.8 / 9.7~MB) & 0~B UMA copy & \textbf{200.5~$\mu$s} Metal vs 232.3~$\mu$s & 723.1~$\mu$s mod.\ PCIe4 & 0 swaps & $3.61\times$ vs mod.\ PCIe4 \\
+\midrule
+$C{=}4$ / $C{=}6$ / $C{=}8 \times 64\text{K}$ CoW & 250K / 391K / 525K & 39.29 / 33.07 / 39.26 & Warm 3.2 / 4.6 / 6.3 & 4/4, 6/6, 8/8 & Wall-agg 39.1 / 32.6 / 39.0 \\
+$C{=}10 \times 64\text{K}$ CoW (\texttt{v1.0}) & 657{,}195 & \textbf{41.37} (40.26) / 4.73 & 338.4 / 8.11 & 10/10; 11.11~GiB & 537~MiB Metal free \\
+$C{=}12 \times 64\text{K}$ CoW (miss EOS) & 796{,}541 & 36.95 (35.37 LF) / 4.57 & 345.6 / 10.07 & 11/12; 11.10~GiB & Fails 100\% EOS gate \\
+$C{=}2 \times 512\text{K}$ CoW (\texttt{v1.0}) & 1{,}046{,}271 & 28.83 (28.44) / 16.93 & 3001.96 / 2.00 & 2/2; 11.10~GiB & 820~MiB Metal free \\
+\textbf{$C{=}3 \times 512\text{K}$ CoW (\texttt{v1.0})} & \textbf{1{,}571{,}720} & \textbf{33.55} (33.22) / 11.98 & 3013.87 / 2.83 & \textbf{3/3}; 11.10~GiB & 289~MiB Metal free \\
+$C{=}4 \times 512\text{K}$ CoW (exhausted) & No decode & --- & --- & 0/4; 11.10~GiB & 0~MiB free Metal memory \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Two-Tier Addressable Billion-Token DRAM and Separate 4M Serving}
+\label{sec:eval_1b}
+
+Table~\ref{tab:one_billion} separates the simultaneous host-DRAM allocation stage (42.477~GB = 39.560~GiB across both tiers, zero swaps during the allocation stage) from the separate Stage-2 lookup/restore checks (10 draws per tier), fault-repair probe (5/5 majority repairs), and separate active 4M-token GPU serving stage.
+We do not sum the two billion-token addressable capacities or claim simultaneous billion-token attention or 250 independently restored full transcripts.
+On Tier~1 ($250 \times 4\text{M}$ \texttt{HAROW100} working sets in 40.138~GB DRAM), RAM wake measures 5.896~ms median (6.255~ms p95), initial restore takes 10.075~ms, and restore through the first query takes 20.073~ms ($69.7\times$ vs.\ 1,399.61~ms full load across these two scopes; Stage-2 Tier-1 median model TTFT is 289.45~ms, with a local 76.9~ms warm slot turn-2 example on Tier~1) with 5,120/5,120 checked attention words exact at 0~ULP.
+On Tier~2 ($10 \times 100\text{M}$ associative shards in 2.338~GB DRAM), lookup measures 6.3~$\mu$s median (8.1~$\mu$s p95, Stage-2 median model TTFT 287.6~ms, zero span byte diffs).
+In the separate active 4M-token serving stage (4,194,330 prompt tokens, 21,606~MiB peak VRAM, max 70.0~$^\circ$C, 110 resident BF16 vision matrices), decode sustained 151.334~tok/s full and loop-free over 29.484~s (4,462 tokens, natural EOS, 996.888~s charged cold TTFT, 784.9~ms warm turn-2 TTFT).
+The 6.212~TB (5.650~TiB) unshared cold-NVMe figure ($250 \times 24{,}847{,}191{,}808$~B) is strictly an arithmetic calculation, not measured disk usage.
+
+\begin{table}[t]
+\centering
+\caption{Two-tier addressable billion-token host-DRAM allocation and separate active 4M-token serving stage on one 250.00~W RTX~3090 + 64~GB host RAM. Capacities of Tier~1 and Tier~2 are alternative addressable representations and are not summed.}
+\label{tab:one_billion}
+\begin{fittable}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Stage / Tier & Addressable Scope & Memory Footprint & Measured Timing & Separate Integrity Check \\
+\midrule
+Tier~1 (\texttt{HAROW100}, $250 \times 4\text{M}$) & 1.000B addressable & 40.138~GB ($154.8\times$) & 5.896~ms wake; 20.07~ms q1 & 5,120/5,120 0~ULP; 289.5~ms TTFT \\
+Tier~2 (Sleep Index, $10 \times 100\text{M}$) & 1.000B addressable & 2.338~GB ($2{,}656.5\times$) & 6.3~$\mu$s p50 (8.1~$\mu$s p95) & 0 byte diffs; 5/5 repair; 287.6~ms \\
+Combined Simultaneous Host Alloc. & 1.000B/tier (not summed) & \textbf{42.477~GB} (39.56~GiB) & Zero stage swaps & Separate from active 4M serve \\
+Active 4M Serving (Separate Stage) & 4,194,330 active tok & 21,606~MiB VRAM & \textbf{151.33~tok/s} (29.48~s) & 996.9~s cold / 0.785~s warm; 70~$^\circ$C \\
+\midrule
+Unshared Cold-NVMe Reference$^\dagger$ & 1.000B ($250 \times 4\text{M}$) & \emph{6.212~TB (calc.)} & --- & \emph{Arithmetic calculation only} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Six-Suite Public-Benchmark Pilot vs.\ Exact BF16 Bank (Equivalence Unresolved)}
+\label{sec:eval_quality}
+
+We evaluated six quantized serving arms on \texttt{Qwen4-35B-A3B} (250.00~W RTX~3090, $\texttt{max\_tokens}=131{,}072$, greedy \texttt{seed=0}, raw call logs tagged \texttt{repeat=0} / summary \texttt{repeat=1}) against a 132-entry exact BF16 bank containing 111 public rows across 37 distinct items repeated under three serving modes (thinking off, thinking on, and capped thinking), pinned to versioned corpus and scorer revisions: 8/500 \texttt{HuggingFaceH4/MATH-500} (rev.\ \texttt{6e4ed1a}, \texttt{lm\_eval-0.4.13-minerva\_math500}, deterministic midpoints), 4/198 \texttt{Idavidrein/gpqa} Diamond (rev.\ \texttt{83022ce}, \texttt{lm\_eval-0.4.13-gpqa-cot-flexible-extract}, deterministic midpoints), 13 single-turn categories from the 3,641-item \texttt{bfcl-eval-2026.3.23-v4} (\texttt{AST-relevance}), 4/900 \texttt{VLMEvalKit:MMMU\_DEV\_VAL} (rev.\ \texttt{585e8ad}, scorer \texttt{d3a8022}, deterministic midpoints), 4 \texttt{QYWH/ocrbench\_v2} items (rev.\ \texttt{a22bec7}, scorer \texttt{d3a8022}, drawn from a 60-item local pool out of 10,000), and 4 \texttt{livecodebench/code\_generation\_lite} v6 items (rev.\ \texttt{0fe84c3}, scorer \texttt{28fef95}, drawn from a local 105-item prefix; model training cutoff unattested).
+Scoring wrapped these pinned evaluators with local preprocessing and deterministic fallbacks (zeroing capped or unparsable outputs; generated code was not re-executed in this audit).
+Table~\ref{tab:bf16_pilot} reports all seven rows with matched timing denominators; the exact BF16 reference bank stores no matched warm TTFT or decode-rate measurements (marked ``---''; replaying the collapse detector on archived BF16 outputs yields 0/111 collapses).
+
+The observed difference for \texttt{Mih kv6} with \texttt{Mih-MMA ON} was 5.24 percentage points above the BF16 bank (83.93\% vs.\ 78.69\%).
+Its reported 95\% call-level bootstrap interval (2,000 resamples, seed~0) spanned $-1.23$ to $+11.55$ percentage points, and an unstratified sensitivity check resampling the 37 item clusters with all three modes together spanned $-1.07$ to $+11.55$ percentage points.
+With no prespecified equivalence margin and a six-arm source verdict of \texttt{FIX}, \emph{this pilot leaves quality equivalence unresolved}.
+For matched warm turn-2 TTFT comparisons (candidate arms have no corresponding cold timings), enabling \texttt{Mih-MMA} lowers warm TTFT $1.85\times$ on \texttt{kv6} ($324.46 \to 175.20$~ms, comparing \texttt{kv6 ON} vs.\ \texttt{kv6 OFF}, not BF16) and $1.83\times$ on \texttt{kv5} ($325.24 \to 178.00$~ms).
+On \texttt{GPQA}, the daily \texttt{kv4} arm scored 7/12 versus 10/12 for BF16 (three calls hit the output cap; descriptive two-sided $p=0.453125$ if treated independently, without asserting a causal cap attribution).
+
+\begin{table}[t]
+\centering
+\caption{Six-suite partial-subset public pilot on \texttt{Qwen4-35B-A3B} (111 public rows = 37 items $\times$ 3 modes; 250.00~W RTX~3090). The BF16 bank has no matched warm TTFT or decode-rate telemetry. Warm TTFT ratios compare matched \texttt{ON} vs.\ \texttt{OFF} arms ($1.85\times$ on \texttt{kv6}, $1.83\times$ on \texttt{kv5}). With no prespecified margin, this pilot leaves quality equivalence unresolved.}
+\label{tab:bf16_pilot}
+\begin{fittable}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Arm (\texttt{Qwen4-35B-A3B}) & Pilot Score & EOS / Coll.\ / Cap & Warm T2 (ms) & Full / LF (tok/s) & 15~s $n$ (Full / LF) \\
+\midrule
+Exact BF16 Bank (111 public) & 78.69\% & 108 / 0 / 3 & --- & --- & --- \\
+\texttt{kv6} LDLQ (\texttt{Mih-MMA OFF}) & 83.84\% & 108 / 2 / 3 & 324.46 & 308.66 / 296.31 & 5 / 3 \\
+\texttt{kv6} LDLQ (\texttt{Mih-MMA ON}) & \textbf{83.93\%} & \textbf{109 / 0 / 2} & \textbf{175.20} ($1.85\times$ vs OFF) & 303.93 / \textbf{319.34} & 3 / 3 \\
+\texttt{kv5} LDLQ (\texttt{Mih-MMA OFF}) & 83.20\% & 106 / 4 / 5 & 325.24 & 300.96 / 278.34 & 6 / 2 \\
+\texttt{kv5} LDLQ (\texttt{Mih-MMA ON}) & 83.29\% & 108 / 1 / 3 & 178.00 ($1.83\times$ vs OFF) & 301.30 / 283.17 & 5 / 4 \\
+\texttt{kv4} Daily (\texttt{Mih-MMA OFF}) & 79.59\% & 105 / 3 / 6 & 321.85 & 315.06 / 309.60 & 7 / 4 \\
+\texttt{kv4} Daily (\texttt{Mih-MMA ON}) & 79.69\% & 106 / 4 / 5 & 163.68 & 315.31 / 303.88 & 6 / 2 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+% ==============================================================================
+\section{Explicit Negative Controls and Limitations}
+\label{sec:negatives}
+% ==============================================================================
+
+\begin{enumerate}
+ \item \textbf{Low-Multiplicity MMA Floor and \texttt{ScaleShift}.} On the 250~W RTX~3090, forcing \texttt{Mih-MMA} at low batch regresses decode vs.\ \texttt{mih\_fgemv2} by $-4.0\%$ to $-6.8\%$ at $C=1$ ($251.45 \to 241.31$ and $262.25 \to 244.46$) and $-2.3\%$ to $-4.9\%$ at $C=16$ (bundled switches), while narrow MoE $M=8$ Split-$K$ stays at $0.91\times$--$0.99\times$ vs.\ the vector baseline. On the 80~W laptop, $B=1$ verify drops 3.20\% ($136.27 \to 131.91$). Turning \texttt{ScaleShift} off inside MMA gains $1.12\times$--$1.74\times$ on \texttt{sm\_86} and stays OFF across tested CUDA MMA paths (scalar cache paths maintain independent settings).
+ \item \textbf{Host Codec Asymmetry, Mobile PCIe Negative Control, and Drafter Tradeoff.} Host CPU \texttt{MIH1 TQT-c2} runs at 1.84--3.67~GB/s ($0.26\times$--$0.40\times$ vs.\ PCIe x8 pulls) and stays OFF. On the 80~W laptop at $H=50\%$ offloaded 0.836~MB experts, zero-copy mapped PCIe (45.85~tok/s) outperformed both shadow staging (14.84~tok/s, ended by cancellation; 512/512 initial match with unequal lengths) and combined CPU shipping (9.41~tok/s, ended by cancellation; lost parity at 103/512, first diff index 99, 275.9~GB saved); both remain OFF below the crossover. Compact \texttt{Vortex-D v0.9} ($-28.0$~MiB) improves $C=32$ full throughput while losing 11.66\% at $B=1$ and dipping at $C=2 \times 512\text{K}$.
+ \item \textbf{Real-MoE Lookahead, Unpaired Blackwell Live Serving, and Open Metal Qualification.} On \texttt{OLMoE-1B-7B}, the $L \to L{+}2$ ridge map (1.83 percentage-point recall gain, $1.096\times$ miss cut) failed promotion on this trace (kept separate from the dense orthogonal proxy). On Blackwell \texttt{sm\_120}, standalone rotating-pool \texttt{Mih-MMA v2} benchmarks are verified, while live Blackwell serving claims remain withheld pending matching baseline/candidate pairs, cold timing, full output diffs, vision receipts, and linked binary audits from the same build. Upstream \texttt{llama.cpp} \texttt{-cts q8\_0} is lossy (30/512 vs.\ \texttt{f32}), trades matched $C=32$ speed ($541.11 \to 389.23$~tok/s) for $C=64$ capacity, and awaits upstream review and Apple Metal qualification.
+ \item \textbf{Session Swap Counts, Modeled Bounds, and Unresolved Quality Equivalence.} Outside-cell macOS swap pages ($+76$ in the single-stream session; $+56$ on the aborted first $C=10$ attempt) and broader host-window desktop swaps (160 pages across the multi-cell host window; in upstream testing, passing ladder and isolation cells recorded zero swap-outs, separate \texttt{f32}, \texttt{f16}, and \texttt{Q8} diagnostic runs recorded 4,330, 4,383, and 3,538 host swap-out pages, and the failed \texttt{f16} $C=64$ cell recorded four) preclude session-wide zero-swap claims. All DDR4 controller metrics, the 6.212~TB cold-NVMe comparison, and the \texttt{OLMoE} hybrid speedups are modeled/calculated rather than live wall-clock measurements. Finally, our 111-call six-suite public pilot leaves BF16 quality equivalence unresolved pending full-dataset evaluations with prespecified margins.
+\end{enumerate}
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+Low-bit codecs including \texttt{AWQ}~\cite{lin2024awq}, \texttt{QuIP\#}~\cite{tseng2024quip}, \texttt{QTIP}~\cite{qtip2024}, \texttt{tqLLM}~\cite{tqllm2026}, and \texttt{MIH1/TQT}~\cite{tenorio2026mih1tqt} shrink weight memory, while \texttt{FastKernels}~\cite{oliaro2026fastkernels} highlights gaps between microbenchmarks and serving.
+Serving systems such as \texttt{vLLM}~\cite{vllm2023}, \texttt{SealKV}~\cite{sealkv2026}, \texttt{StreamingLLM}~\cite{streamingllm2024}, \texttt{Splat-KV}~\cite{tenorio2026splatkv}, \texttt{LMCache}~\cite{lmcache2025}, and \texttt{Mooncake}~\cite{mooncake2025} coordinate KV compression and tiered memory; \texttt{MoE-Infinity}~\cite{moeinfinity2024} examines MoE offloading; \texttt{llama.cpp}~\cite{llamacpp} provides portable CPU/GPU serving; and \texttt{TensorLean}~\cite{tensorlean2026} formalizes GPU kernels in Lean~4.
+Our study unifies register-decoded MMA, premise-scoped Lean~4 proofs, MVCC coalescing, slot/recurrent-state compaction, and dual-codec activation-shipping bounds across discrete PCIe and unified-memory silicon.
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Sparse MoE serving spans two mathematically linked regimes governed by token multiplicity and memory topology.
+In high-multiplicity regimes, zero-materialization \texttt{Mih-MMA}, orthogonal \texttt{RMSNorm} folding, MVCC page coalescing, and recurrent/slot state compaction cut redundant memory movement across CUDA and Metal---accelerating 1M laptop prefill $1.702\times$ ($-312.2$~s cold TTFT), lifting desktop $C=32 \times 64\text{K}$ novel decode $1.506\times$, shrinking matched laptop slot footprints $4.34\times$, doubling tested upstream \texttt{llama.cpp} concurrency ($C=32 \to 64$) via opt-in \texttt{-cts q8\_0}, and serving $C=3 \times 512\text{K}$ (1.57M live tokens) on 16~GB Apple~M4.
+In low-multiplicity regimes, our Lean-verified crossover $m < 3fw/(2a)$ and live component microbenchmarks show that host codec speed determines wall-time wins: AVX2 \texttt{Q4\_128} reaches $2.57\times$ over PCIe Gen4 x8 pulls on 18.80~MB experts while CPU-bound trellis decoding stays off, and zero-copy Apple~M4 UMA completes the same expert class in 200.5~$\mu$s.
+Explicit negative controls, modeled-vs-measured boundaries, and our unresolved 111-call BF16 pilot define the verified scope of each technique.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

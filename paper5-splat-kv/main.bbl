@@ -1,11 +1,56 @@
 \begin{thebibliography}{10}
 
+\bibitem{barnes1986hierarchical}
+Josh Barnes and Piet Hut.
+\newblock A hierarchical {$O(N \log N)$} force-calculation algorithm.
+\newblock {\em Nature}, 324(6096):446--449, 1986.
+
+\bibitem{bolya2023tome}
+Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao Zhang, Christoph
+  Feichtenhofer, and Judy Hoffman.
+\newblock Token merging: Your {ViT} but faster.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2023.
+
 \bibitem{cai2024pyramidkv}
 Zefan Cai, Yichi Zhang, Bofei Gao, Yuliang Liu, Tianyu Liu, Keming Lu, Wayne
   Xiong, Yue Dong, Baobao Chang, Junjie Hu, and Wen Xiao.
 \newblock {PyramidKV}: Dynamic {KV} cache compression based on pyramidal
   information funneling.
 \newblock {\em arXiv preprint arXiv:2406.02069}, 2024.
+
+\bibitem{asymkv2025}
+Wanyun Cui and Mingwei Xu.
+\newblock Homogeneous keys, heterogeneous values: Exploiting local {KV} cache
+  asymmetry for long-context {LLMs}.
+\newblock {\em arXiv preprint arXiv:2506.05410}, 2025.
+
+\bibitem{dao2024flashattention2}
+Tri Dao.
+\newblock {FlashAttention-2}: Faster attention with better parallelism and work
+  partitioning.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{dao2022flashattention}
+Tri Dao, Daniel~Y. Fu, Stefano Ermon, Atri Rudra, and Christopher R{\'e}.
+\newblock {FlashAttention}: Fast and memory-efficient exact attention with
+  {IO}-awareness.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2022.
+
+\bibitem{devoto2025expected}
+Alessio Devoto, Maximilian Jeblick, and Simon J{\'e}gou.
+\newblock Expected attention: {KV} cache compression by estimating attention
+  from future queries distribution.
+\newblock {\em arXiv preprint arXiv:2510.00636}, 2025.
+
+\bibitem{hsieh2024ruler}
+Cheng-Ping Hsieh, Simeng Sun, Samuel Kriman, Shantanu Acharya, Dima Rekesh, Fei
+  Jia, Yang Zhang, and Boris Ginsburg.
+\newblock {RULER}: What's the real context size of your long-context language
+  models?
+\newblock {\em arXiv preprint arXiv:2404.06654}, 2024.
 
 \bibitem{kerbl2023gaussiansplatting}
 Bernhard Kerbl, Georgios Kopanas, Thomas Leimk{\"u}hler, and George Drettakis.
@@ -26,6 +71,22 @@ Yuhong Li, Yingbing Huang, Bowen Yang, Bharat Venkitesh, Acyr Locatelli,
 \newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
   2024.
 
+\bibitem{liu2024minicache}
+Akide Liu, Jing Liu, Zizheng Pan, Yefei He, Gholamreza Haffari, and Bohan
+  Zhuang.
+\newblock {MiniCache}: {KV} cache compression in depth dimension for large
+  language models.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+\newblock arXiv:2405.14366.
+
+\bibitem{reattention2024}
+Xiaoran Liu, Ruixiao Li, Qipeng Guo, Zhigeng Liu, Yuerong Song, Kai Lv, Hang
+  Yan, Linlin Li, Qun Liu, and Xipeng Qiu.
+\newblock {ReAttention}: Training-free infinite context with finite attention
+  scope.
+\newblock {\em arXiv preprint arXiv:2407.15176}, 2024.
+
 \bibitem{liu2024kivi}
 Zirui Liu, Jiayi Yuan, Hongye Jin, Shaochen Zhong, Zhaozhuo Xu, Vladimir
   Braverman, Beidi Chen, and Xia Hu.
@@ -38,17 +99,95 @@ Yu~Mao.
   byte-exact {KV}-cache compression.
 \newblock {\em arXiv preprint arXiv:2612.14019}, 2026.
 
+\bibitem{merity2017pointer}
+Stephen Merity, Caiming Xiong, James Bradbury, and Richard Socher.
+\newblock Pointer sentinel mixture models.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2017.
+
+\bibitem{peng2024yarn}
+Bowen Peng, Jeffrey Quesnelle, Honglu Fan, and Enrico Shippole.
+\newblock {YaRN}: Efficient context window extension of large language models.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+
+\bibitem{siemens2026sgf}
+Curtis Siemens.
+\newblock Fixed memory, long context: Semantic gravity fields for unmodified
+  language models.
+\newblock {\em arXiv preprint arXiv:2612.17084}, December 2026.
+\newblock SemGrav Inc.
+
+\bibitem{su2024roformer}
+Jianlin Su, Murtadha Ahmed, Yu~Lu, Shengfeng Pan, Wen Bo, and Yunfeng Liu.
+\newblock {RoFormer}: Enhanced transformer with rotary position embedding.
+\newblock {\em Neurocomputing}, 568:127063, 2024.
+
+\bibitem{sun2024shadowkv}
+Hanshi Sun, Li-Wen Chang, Wenlei Bao, Size Zheng, Ningxin Zheng, Xin Liu, Harry
+  Dong, Yuejie Chi, and Beidi Chen.
+\newblock {ShadowKV}: {KV} cache in shadows for high-throughput long-context
+  {LLM} inference.
+\newblock In {\em Proceedings of the 42nd International Conference on Machine
+  Learning (ICML), PMLR Vol. 267}, 2025.
+\newblock arXiv:2410.21465.
+
+\bibitem{tang2024quest}
+Jiaming Tang, Yilong Zhao, Kan Zhu, Guangxuan Xiao, Baris Kasikci, and Song
+  Han.
+\newblock {Quest}: Query-aware sparsity for efficient long-context {LLM}
+  inference.
+\newblock In {\em International Conference on Machine Learning (ICML)}, 2024.
+\newblock arXiv:2406.10774.
+
+\bibitem{tenorio2026haro}
+Marco~P. Tenorio-Esparza.
+\newblock {Haro Engine}: High-density multi-million-token serving across five
+  silicon tiers with deferred-commit {SealKV}, native {Splat-KV}, and tiered
+  {KV} paging.
+\newblock MuTheta Lab Preprint (staged companion work), December 2026.
+
+\bibitem{xiao2024infllm}
+Chaojun Xiao, Pengle Zhang, Xu~Han, Guangxuan Xiao, Yankai Lin, Zhengyan Zhang,
+  Zhiyuan Liu, and Maosong Sun.
+\newblock {InfLLM}: Training-free long-context extrapolation for {LLMs} with an
+  efficient context memory.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+
 \bibitem{streamingllm2024}
 Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
 \newblock Efficient streaming language models with attention sinks.
 \newblock In {\em International Conference on Learning Representations (ICLR)},
   2024.
 
+\bibitem{qwen2025qwen3}
+An~Yang, Anfeng Li, Baosong Yang, et~al.
+\newblock {Qwen3} technical report.
+\newblock {\em arXiv preprint arXiv:2505.09388}, 2025.
+\newblock Qwen Team, Alibaba Cloud.
+
 \bibitem{sealkv2026}
-Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
-\newblock {SealKV}: Online trellis-coded {KV}-cache compression with open-block
-  sealing.
+Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih
+  Bal{\i}n.
+\newblock {SealKV}: Accurate low-bit {KV} compression for faster {LLM}
+  inference.
 \newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
+
+\bibitem{yang2025gateddeltanet}
+Songlin Yang, Jan Kautz, and Ali Hatamizadeh.
+\newblock Gated delta networks: Improving {Mamba2} with delta rule.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2025.
+\newblock arXiv:2412.06464.
+
+\bibitem{yuan2025nsa}
+Jingyang Yuan, Huazuo Gao, Damai Dai, Junyu Luo, Liang Zhao, Zhengyan Zhang,
+  Zhenda Xie, Y.~X. Wei, Lean Wang, Zhiping Xiao, Yuqing Wang, Chong Ruan, Ming
+  Zhang, Wenfeng Liang, and Wangding Zeng.
+\newblock Native sparse attention: Hardware-aligned and natively trainable
+  sparse attention.
+\newblock {\em arXiv preprint arXiv:2502.11089}, 2025.
 
 \bibitem{zhang2026authoritykv}
 Xingjian Zhang.

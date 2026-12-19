@@ -51,6 +51,34 @@ Ruoyu Qin, Zheming Li, Weiran He, Mingxing Zhang, Yongwei Wu, Weimin Zheng, and
 \newblock Strata: Open-source {MoE} serving engine ({MIT}).
 \newblock Open-source serving engine baseline, 2026.
 
+\bibitem{tenorio2026bicore}
+Marco~P. Tenorio-Esparza.
+\newblock {BiCore}: Bidirectional intersecting-weight distillation for
+  retention-preserving reverse-consistent language model adaptation, December
+  2026.
+
+\bibitem{tenorio2026mih1tqt}
+Marco~P. Tenorio-Esparza.
+\newblock {MIH1} and {TQT}: Zero-{LUT} trellis quantization with mechanized
+  {Lean~4} verification across {35B} to {1.1T} {MoE} models, December 2026.
+
+\bibitem{tenorio2026gearboxes}
+Marco~P. Tenorio-Esparza.
+\newblock Representation gearboxes: Cross-architecture {MoE} routing shafts,
+  circuit-aware {VRAM} pinning, upgrade porting, and automatic transmission
+  across model families, December 2026.
+
+\bibitem{tenorio2026splatkv}
+Marco~P. Tenorio-Esparza.
+\newblock {Splat-KV}: What works and fails in training-free long-context {KV}
+  compression -- 8k ruler, matched causal controls, lean 4 covariance bounds,
+  and two-tier page routing, December 2026.
+
+\bibitem{tenorio2026vortexd}
+Marco~P. Tenorio-Esparza.
+\newblock {Vortex-D} / {Eolo}: Hybrid-state parallel tree-diffusion drafting
+  for linear-recurrent and attention {MoE} models, December 2026.
+
 \bibitem{urumbekov2026flashgdn2}
 Aman Urumbekov.
 \newblock {Flash-GDN2} ({Part~1}): Fast and spectrally bounded gated
@@ -70,8 +98,8 @@ Leyang Xue, Yao Fu, Zhan Lu, Luo Mai, and Mahesh Marina.
 
 \bibitem{sealkv2026}
 Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
-\newblock {SealKV}: Online trellis-coded {KV}-cache compression with open-block
-  sealing.
+\newblock {SealKV}: Accurate low-bit {KV} compression for faster {LLM}
+  inference.
 \newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
 
 \end{thebibliography}

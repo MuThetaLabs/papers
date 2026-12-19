@@ -24,12 +24,13 @@ MuTheta Lab\\
 
 \begin{abstract}
 Whether independently quantized checkpoints, distinct hardware runtimes, or separate model families share aligned internal reasoning pathways remains open for interpretability and inference systems.
-We present empirical evidence of Platonic Routing Shafts in Mixture-of-Experts (MoE) language models and introduce Representation Gearboxes (\texttt{Plato-Gearbox} / \texttt{Cardan}), low-parameter orthogonal alignment operators and entropy-gated transmission clutches that transfer capability and accelerate serving without unconstrained weight drift.
-Across quantization tiers and CUDA-to-Metal backends on Qwen4-35B-A3B, intersecting reasoning experts remain conserved with exact top-3 rank correspondence on Apple Metal.
-Paired placebo controls establish a sharp double dissociation: suppressing those 128 experts triggers severe coding collapse ($6.73\times$ latency explosion on CUDA, $p=0.0044$; $4.49\times$ on Metal), whereas blind additive boosting fails placebo separation.
-Pinning the same experts in VRAM at zero memory overhead cuts tight-VRAM wall time by 20.3\% and raises laptop VRAM hit rate by 52.9\% relative.
-Across dense families, orthogonal Stiefel gearboxes beat matched rank-16 LoRA by $+27.5\text{ pp}$, accelerate early-exit prefill up to $1.87\times$ without training, port 0.6B adaptations onto frozen 8B targets ($-55.4\%$ perplexity), and enable mid-sentence Automatic Transmission reaching 100\% Top-1 agreement while saving 54.2\% of 8B calls.
-We also report explicit negative closures on online reverse-gear clutches and unconstrained Ridge transfer.
+We evaluate routing invariance in Mixture-of-Experts (MoE) language models and introduce Representation Gearboxes (\texttt{Plato-Gearbox} / \texttt{Cardan}), low-parameter orthogonal alignment operators and entropy-gated transmission clutches for cross-scale adaptation and serving.
+Across quantization tiers and CUDA-to-Metal backends on hybrid MoE models, intersecting reasoning experts remain conserved and match as an unordered set at a middle routing layer on Apple Metal.
+Targeted suppression took $6.73\times$ as long as random suppression in paired CUDA runs.
+Pinning selected experts with 0.0~MiB of added storage at the reported resolution reduced total elapsed time by 20.3\% in a separate memory-constrained test, while token rate fell slightly in that test.
+We also studied whether a projection fitted to one model can transfer information to another, comparing fitted projections against shuffled controls and measuring representation preservation.
+Three-tap uncached handoffs reached $1.87\times$ the reference forward rate, while single-tap fidelity was measured separately so those timings do not establish the fidelity of the faster configuration.
+We also document zero-initialized gate inactivity in reverse-gear clutches and spectral blowup in unconstrained Ridge transfer.
 \end{abstract}
 
 % ==============================================================================
@@ -37,17 +38,17 @@ We also report explicit negative closures on online reverse-gear clutches and un
 \label{sec:intro}
 % ==============================================================================
 
-Standard parameter-efficient fine-tuning (such as unconstrained LoRA) frequently trades out-of-distribution generalization for low training negative log-likelihood (NLL): on held-out coding and reasoning tasks, unconstrained low-rank updates rotate hidden representations away from the base manifold (collapsing CKA from 1.00 to 0.70--0.85) and erase coding accuracy even while training loss drops steeply.
+In our tested models, unconstrained parameter-efficient fine-tuning (such as unconstrained LoRA) frequently trades out-of-distribution generalization for low training negative log-likelihood (NLL): on our local coding and reasoning diagnostic panels, unconstrained low-rank updates rotated hidden representations away from the base manifold (collapsing CKA from 1.00 to 0.70--0.85) and degraded diagnostic coding behavior even while training loss dropped steeply.
 In parallel, sparse MoE inference runtimes routinely treat all routed experts uniformly during VRAM caching or attempt heuristic routing adjustments without placebo controls.
 
 We bridge these two domains by measuring how invariant load-bearing reasoning pathways remain across three axes of shift: cross-precision shift (\texttt{MIH1 Base} $\leftrightarrow$ \texttt{Daily} $\leftrightarrow$ \texttt{Pro}), cross-architecture and cross-format shift (CUDA \texttt{Mih-4.1} on RTX~3090 $\to$ Apple Metal \texttt{UD-IQ2\_XXS} on 16~GB Mac Mini M4), and cross-family / cross-scale shift (\texttt{Qwen3-0.6B} through \texttt{Qwen2.5-14B-Instruct}).
 Our five main contributions are (Figures~\ref{fig:placebo_pinning} and~\ref{fig:autotrans_porting}):
 \begin{enumerate}
- \item \textbf{Cross-Architecture Routing Shafts and Causal Placebo Double Dissociation:} We show that load-bearing MoE routing pathways transfer zero-shot across quantization tiers and CUDA-to-Metal backends, establishing sharp causal knockout necessity while falsifying naive additive logit boosting against matched random placebos (Figure~\ref{fig:placebo_pinning}a, Table~\ref{tab:causal_placebo}).
- \item \textbf{Zero-Overhead Circuit-Aware VRAM Pinning:} Converting causal circuit discovery into a non-invasive systems primitive (\texttt{--pin-experts-json}) cuts tight-VRAM wall time and boosts laptop VRAM expert hit rates with zero logit distortion and zero extra VRAM (Figure~\ref{fig:placebo_pinning}b, Table~\ref{tab:pin_and_transfer}).
- \item \textbf{Orthogonal Stiefel Gearboxes, Early-Exit Prefill, and Skill Transfer:} Norm-preserving orthogonal Procrustes and Rack-and-Pinion alignment outperforms rank-16 LoRA on held-out verification, enables zero-training small-to-big early-exit prefill skipping, and proves why unit-norm Stiefel orthogonality ($\|Q\|_2 = 1$) prevents multi-layer Ridge spectral blowup.
- \item \textbf{Zero-Big-Training Upgrade Porting:} Transporting a compact 0.6B adaptation across Plato's Key Shaft onto a frozen 8B target slashes held-out perplexity with zero 8B gradients while separating cleanly from shuffled-shaft controls (Figure~\ref{fig:autotrans_porting}b, Table~\ref{tab:upgrade_porting}).
- \item \textbf{Mid-Sentence Automatic Transmission and Explicit Negative Closures:} Coupling 0.6B and 8B via an entropy/margin clutch eliminates over half of 8B decode calls at 100\% Top-1 agreement (Figure~\ref{fig:autotrans_porting}a, Table~\ref{tab:auto_trans}), paired with an explicit negative closure retiring online Reverse-Gear Synchromesh Clutches (Table~\ref{tab:clutch_closure}).
+ \item \textbf{Cross-Architecture Routing Shafts and Paired Placebo Controls:} We measure routing invariance across quantization tiers and CUDA-to-Metal backends, comparing targeted suppression against untreated and random-suppression baselines and testing additive logit boosting against matched random placebos (Figure~\ref{fig:placebo_pinning}a, Table~\ref{tab:causal_placebo}).
+ \item \textbf{Circuit-Aware VRAM Pinning:} Converting circuit discovery into a non-invasive residency primitive (\texttt{--pin-experts-json}, 0.0~MiB additional storage at reported resolution) reduces tight-VRAM run total time and raises laptop overall VRAM hit rate without router-logit perturbation (Figure~\ref{fig:placebo_pinning}b, Table~\ref{tab:pin_and_transfer}).
+ \item \textbf{Orthogonal Stiefel Gearboxes, Early-Exit Prefill, and Skill Transfer:} Orthogonal Procrustes and Rack-and-Pinion maps stay near the base manifold where rank-16 LoRA drifts and lower validation NLL relative to perturbed controls (without a significant task-accuracy gain over the untouched student), enable zero-training small-to-big prefill handoffs (distinguishing single-tap fidelity from timed three-tap uncached forward passes), and contrast unit-norm Stiefel transfer ($\|Q\|_2 = 1$) against multi-layer Ridge spectral blowup.
+ \item \textbf{Zero-Big-Training Upgrade Porting (8B and 35B Hybrid MoE) and Cross-Modal Speech Segment Retrieval:} Transporting compact small-model adaptations across orthogonal Stiefel shafts lowers held-out task perplexity on both frozen 8B ($-55.4\%$ vs.\ untreated; Figure~\ref{fig:autotrans_porting}b, Table~\ref{tab:upgrade_porting}) and frozen 35B hybrid MoE ($-38.5\%$ at 96.31\% WikiText-2 Top-1 agreement across 4-stream \texttt{mHC}; Table~\ref{tab:porting_35b_mhc}), while coupling frozen \texttt{Whisper-small} to frozen \texttt{Qwen3-1.7B} reaches 0.9556 cosine and $2.50\times$ higher R@1 segment retrieval than exploding Ridge at layer 20 (Table~\ref{tab:audio_gearbox}).
+ \item \textbf{Mid-Sentence Automatic Transmission (8B to 35B Hybrid MoE) and Gate-Initialization Diagnostics:} Coupling small and large models via an entropy/margin clutch skips 54.2\% of 8B calls at 100\% Top-1 agreement under teacher forcing (Figure~\ref{fig:autotrans_porting}a, Table~\ref{tab:auto_trans}) and scales to frozen 35B hybrid MoE with a $3.17\times$ elapsed-time ratio and $4.01\times$ token-rate ratio, saving 91.4\% of 35B calls while matching code and prose pass totals (Table~\ref{tab:auto_trans_35b}), alongside a diagnostic showing that zero-initializing both gate and output projection leaves the learned reverse-gear branch inactive (Table~\ref{tab:clutch_closure}).
 \end{enumerate}
 
 % ==============================================================================
@@ -57,15 +58,15 @@ Our five main contributions are (Figures~\ref{fig:placebo_pinning} and~\ref{fig:
 
 \subsection{Intersecting MoE Circuit Identification and Lock-Free Runtime Control}
 Given a disjoint calibration set of coding and math prompts, we record \texttt{[40][256]} top-8 routing counts and extract the 128 experts ($L8\text{--}L39$, $1.25\%$ of 10,240 experts) forming the high-overlap reasoning intersection (hereafter the 128-expert intersecting circuit).
-To test causal hypotheses without server restarts or graph overhead, both our CUDA (\texttt{haro}) and Apple Metal (\texttt{haro-metal}) runtimes expose lock-free \texttt{[40][256]} pre-softmax router-logit tables (\texttt{POST /router-bias}, $13.4\,\mu\text{s}$ CUDA, $15\text{--}17\,\mu\text{s}$ Metal, $+0.00\%$ zero-bias overhead) and Tier-0 VRAM residency pinning (\texttt{--pin-experts-json}).
+To test causal hypotheses without server restarts or graph overhead, both our CUDA (\texttt{haro}) and Apple Metal (\texttt{haro-metal}) runtimes expose lock-free \texttt{[40][256]} pre-softmax router-logit tables (\texttt{POST /router-bias}, $13.4\,\mu\text{s}$ CUDA, $15\text{--}17\,\mu\text{s}$ Metal; $+0.00\%$ zero-bias overhead on the measured CUDA backend) and Tier-0 VRAM residency pinning (\texttt{--pin-experts-json}, 0.0~MiB additional storage at reported resolution).
 
 \subsection{Orthogonal Mechanical Gearbox Operators}
 Let $h \in \mathbb{R}^d$ denote a student hidden state at target layers $L \subseteq \{14, 16, 18, 20, 22, 24, 26, 27\}$ of \texttt{Qwen3-1.7B} ($d=2048$).
-Rather than applying unconstrained low-rank updates $\Delta W = B A$ that distort inter-layer geometry, we parameterize norm-preserving alignment operators derived from verified-correct teacher demonstrations (text-only teacher rollouts or multi-anchor cross-family consensus $K_{\text{consensus}}$):
+Rather than applying unconstrained low-rank updates $\Delta W = B A$ that distort inter-layer geometry, we parameterize orthogonal alignment operators derived from verified-correct teacher demonstrations (text-only teacher rollouts or multi-anchor cross-family consensus $K_{\text{consensus}}$):
 \begin{itemize}
- \item \textbf{VirtualProcrustes / Shaft Procrustes $(Q, g)$:} Computes an exact orthogonal rotation $Q \in O(d)$ via SVD ($Q^\top Q = I$ to $\sim 10^{-15}$) paired with a scalar gain $g$, updating $h' = g Q h$.
- \item \textbf{Rack-and-Pinion $(Q, g, +b)$:} Adds a small centering translation $b$ to the orthogonal shaft: $h' = g Q h + b$.
- \item \emph{Reverse Gear $(Q^\top, 1/g)$:} Diagnostic inverse operator $h' = g^{-1} Q^\top h$ testing whether capability gains depend on the learned orientation rather than generic perturbation, and rectangular Stiefel projection ($Q Q^\top = I$) for cross-width coupling.
+ \item \textbf{VirtualProcrustes / Shaft Procrustes $(Q, g)$:} Computes a square orthogonal rotation $Q \in O(d)$ via SVD ($Q^\top Q = I$ to $\sim 10^{-15}$), which preserves Euclidean norms and inner products; multiplying by a scalar gain $g$ scales norms by $|g|$, updating $h' = g Q h$.
+ \item \textbf{Rack-and-Pinion $(Q, g, +b)$:} Adds a centering translation $b$ to the orthogonal shaft: $h' = g Q h + b$. For nonzero $g$, the inverse subtracts $b$, applies $Q^\top$, and divides by $g$: $h = g^{-1} Q^\top (h' - b)$.
+ \item \emph{Reverse Gear $(Q^\top, 1/g)$:} Diagnostic inverse operator $h' = g^{-1} Q^\top h$ ($g \neq 0$) testing orientation sensitivity, and rectangular Stiefel projection ($Q Q^\top = I$) for cross-width coupling; a rectangular matrix with orthonormal rows (e.g., $2{,}048 \times 4{,}096$) preserves norms on its row space and has a 2,048-dimensional kernel, while its transpose embeds the smaller space isometrically.
  \item \textbf{MultiBig ClutchCayley:} Cayley-parameterized orthogonal transform regularized toward the cross-family consensus kernel $K_{\text{consensus}}$.
 \end{itemize}
 
@@ -77,39 +78,43 @@ Rather than applying unconstrained low-rank updates $\Delta W = B A$ that distor
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/fig1_gearbox_architecture_placebo.pdf}
-\caption{Causal validation and systems deployment of the 128-expert intersecting routing shaft: (a) paired causal placebo double dissociation across 250~W RTX~3090 CUDA and 16~GB Apple M4 Metal showing severe coding collapse under $-3.00$ knockout ($6.73\times$ vs.\ random KO, $p=0.00443$; $4.49\times$ on M4) while blind $+0.30$ additive boosts fail placebo separation ($p=1.0$); (b) zero-overhead (0.0~MiB) circuit VRAM pinning cuts tight-VRAM RTX~3090 wall time by $-20.3\%$ and lifts Laptop RTX~4090 overall VRAM expert hit rate by $+52.9\%$ relative.}
+\caption{Routing-change measurements and VRAM residency pinning for the 128-expert intersecting shaft: (a) pass rates and elapsed time across 250~W RTX~3090 CUDA (80 paired tasks: targeted suppression passed 60/80 vs.\ 73/80 untreated, exact McNemar $p=0.00443$, and 65/80 random suppression, $p=0.42436$; $6.73\times$ the elapsed time of random suppression; targeted vs.\ random boost 77/80 vs.\ 76/80, $p=1.0$) and 16~GB Apple M4 Metal (12/20 vs.\ 17/20 untreated coding, $4.49\times$ elapsed time; no random-suppression arm); (b) circuit VRAM pinning at 0.0~MiB additional storage reduces tight-VRAM RTX~3090 run total time by 20.3\% and raises Laptop RTX~4090 overall VRAM hit rate by 52.9\% relative.}
 \label{fig:placebo_pinning}
 \end{figure}
 
-\subsection{Cross-Architecture Platonic Shaft and Causal Placebo Validation}
+\subsection{Cross-Architecture Platonic Shaft and Paired Placebo Validation}
 \label{sec:causal_placebo}
 
-Figure~\ref{fig:placebo_pinning}a and Table~\ref{tab:causal_placebo} compile our paired causal placebo experiments across 80 disjoint tasks on a 250.00~W RTX~3090 and 140 task evaluations ($4 \times 35$) on a 16~GB Mac Mini M4 (strictly 0 OS swap-outs).
-Both platforms establish the exact same double dissociation:
-(1) \textbf{Causal necessity is indisputable:} $-3.00$ suppression of the 128 intersecting experts drops coding from 35/40 to 23/40 on RTX~3090 (McNemar $p=0.00443$; $6.73\times$ wall-clock explosion vs.\ random $-3.00$ knockout, Wilcoxon $p<10^{-12}$) and from 17/20 to 12/20 on Apple Metal ($4.49\times$ wall-clock explosion to 6,780.5~s, $+158.4\%$ tokens).
-(2) Additive $+0.30$ boosting fails placebo separation: on RTX~3090, targeted boost \texttt{P1} (77/80) ties random placebo \texttt{R1} (76/80, McNemar $p=1.0$); on Metal, targeted boost \texttt{M1} compresses tokens $-19.5\%$ vs.\ \texttt{M2}, yet random placebo \texttt{M2} scores 34/35 vs.\ 32/35 via longer thinking.
-Zero-shot cross-architecture alignment (\texttt{CUDA Mih-4.1} $\to$ \texttt{Metal UD-IQ2\_XXS}) shows 71/128 ($8.88\times$ random) in top-16 and an exact \texttt{L19} top-3 match: CUDA \texttt{[41, 128, 188]} lands at Metal Rank \#1 (\texttt{188}, 2.61\%), \#2 (\texttt{41}, 2.51\%), and \#3 (\texttt{128}, 2.29\%).
+Figure~\ref{fig:placebo_pinning}a and Table~\ref{tab:causal_placebo} compile our paired routing experiments across 80 disjoint tasks on a 250.00~W RTX~3090 and 140 task evaluations ($4 \times 35$) on a 16~GB Mac Mini M4 (strictly 0 OS swap-outs).
+Across 80 paired tasks on RTX~3090, targeted $-3.00$ suppression passed 60, compared with 73 for the untreated model (3 vs.\ 16 discordant pairs, exact two-sided McNemar $p=0.00443$) and 65 for random $-3.00$ suppression (10 vs.\ 15 discordant pairs, exact McNemar $p=0.42436$).
+The coding subsets scored 23/40, 35/40, and 33/40, respectively; neither overall probability applies to the coding subset alone or to elapsed times.
+Total elapsed time under targeted suppression was $6.73\times$ that under random suppression ($4{,}689.5 / 697.1\text{ s}$) and $4.90\times$ untreated ($957.0\text{ s}$).
+On the second backend (Apple Metal), targeted suppression passed 12/20 coding tasks vs.\ 17/20 untreated; elapsed time rose from 1,509.1 to 6,780.5~s ($4.49\times$, $+158.4\%$ tokens), including a timeout; that panel lacks a random-suppression arm.
+Under $+0.30$ additive boosting on RTX~3090, targeted boost \texttt{P1} passed 77/80 versus 76/80 for random placebo \texttt{R1} (2 vs.\ 1 discordant pairs, exact McNemar $p=1.0$): no difference was detected, while equality and general ineffectiveness remain unproved.
+On Apple Metal, the positive placebo \texttt{M2} passed 34/35 versus 32/35 for targeted \texttt{M1} ($-19.5\%$ tokens vs.\ \texttt{M2}).
+Zero-shot cross-architecture overlap (\texttt{CUDA Mih-4.1} $\to$ \texttt{Metal UD-IQ2\_XXS}) shows 71/128 experts in top-16 ($8.875\times$ the uniform expectation of 8; $8.88\times$ rounded).
+The three expert IDs matched as a set at layer 19 (CUDA \texttt{[41, 128, 188]}; their Apple Metal order was \texttt{188} at 2.61\%, \texttt{41} at 2.51\%, and \texttt{128} at 2.29\%).
 
 \begin{table}[t]
 \centering
-\caption{Causal knockout vs.\ additive placebo validation across CUDA RTX~3090 (80 disjoint tasks, 250.00~W exact) and cross-architecture Apple Metal (16~GB Mac Mini M4, 35 tasks $\times 4$ arms, strictly 0 OS swap-outs).}
+\caption{Routing suppression and additive boost measurements across CUDA RTX~3090 (80 paired tasks, 250.00~W exact) and cross-architecture Apple Metal (16~GB Mac Mini M4, 35 tasks $\times 4$ arms, strictly 0 OS swap-outs; no random-suppression arm on Metal).}
 \label{tab:causal_placebo}
 \small
 \begin{fittable}
 \begin{tabular}{@{}llrrrrl@{}}
 \toprule
-Platform & Arm (128 Experts, $L8\text{--}L39$) & Overall & Code & Tokens & Wall (s) & Statistical / Causal Finding \\
+Platform & Arm (128 Experts, $L8\text{--}L39$) & Overall & Code & Tokens & Wall (s) & Statistical / Observed Finding \\
 \midrule
 RTX 3090 (250~W) & \texttt{C0} Control ($0.00$) & 73/80 (91.2\%) & 35/40 & 102,369 & 957.0 & Baseline \\
-RTX 3090 (250~W) & \texttt{P1} Intersecting ($+0.30$) & 77/80 (96.2\%) & 38/40 & 117,456 & 800.6 & vs.\ \texttt{R1}: $p=1.0$ (not separated) \\
+RTX 3090 (250~W) & \texttt{P1} Intersecting ($+0.30$) & 77/80 (96.2\%) & 38/40 & 117,456 & 800.6 & vs.\ \texttt{R1}: $p=1.0$ (no diff.\ detected) \\
 RTX 3090 (250~W) & \texttt{R1} Random Placebo ($+0.30$) & 76/80 (95.0\%) & 37/40 & 88,161 & 649.0 & Fewer tokens than \texttt{P1} \\
-RTX 3090 (250~W) & \textbf{\texttt{N1} Intersecting ($-3.00$)} & \textbf{60/80 (75.0\%)} & \textbf{23/40} & \textbf{399,453} & \textbf{4,689.5} & \textbf{$p=0.00443$; $6.73\times$ vs.\ \texttt{N2} ($p<10^{-12}$)} \\
-RTX 3090 (250~W) & \texttt{N2} Random Knockout ($-3.00$) & 65/80 (81.2\%) & 33/40 & 145,967 & 697.1 & Code preserved (33/40) \\
+RTX 3090 (250~W) & \textbf{\texttt{N1} Intersecting ($-3.00$)} & \textbf{60/80 (75.0\%)} & \textbf{23/40} & \textbf{399,453} & \textbf{4,689.5} & All tasks: $p=0.00443$ vs.\ \texttt{C0}, $p=0.42436$ vs.\ \texttt{N2}; $6.73\times$ time vs.\ \texttt{N2} \\
+RTX 3090 (250~W) & \texttt{N2} Random Knockout ($-3.00$) & 65/80 (81.2\%) & 33/40 & 145,967 & 697.1 & Code 33/40; $697.1$~s total \\
 \midrule
 Apple M4 (16~GB) & \texttt{M0} Control ($0.00$) & 32/35 (91.4\%) & 17/20 & 31,439 & 1,509.1 & 0 swaps \\
-Apple M4 (16~GB) & \texttt{M1} Cross-Arch ($+0.30$) & 32/35 (91.4\%) & 17/20 & 37,732 & 1,126.1 & $-19.5\%$ tok vs.\ \texttt{M2}, lower pass \\
-Apple M4 (16~GB) & \texttt{M2} Random Placebo ($+0.30$) & 34/35 (97.1\%) & 19/20 & 46,889 & 1,394.9 & Deeper think (1,399 vs.\ 1,010) \\
-Apple M4 (16~GB) & \textbf{\texttt{M3} Cross-Arch ($-3.00$)} & \textbf{27/35 (77.1\%)} & \textbf{12/20} & \textbf{81,242} & \textbf{6,780.5} & \textbf{$4.49\times$ wall collapse, $+158.4\%$ tok} \\
+Apple M4 (16~GB) & \texttt{M1} Cross-Arch ($+0.30$) & 32/35 (91.4\%) & 17/20 & 37,732 & 1,126.1 & $-19.5\%$ tok vs.\ \texttt{M2} \\
+Apple M4 (16~GB) & \texttt{M2} Random Placebo ($+0.30$) & 34/35 (97.1\%) & 19/20 & 46,889 & 1,394.9 & Positive placebo (34/35) \\
+Apple M4 (16~GB) & \textbf{\texttt{M3} Cross-Arch ($-3.00$)} & \textbf{27/35 (77.1\%)} & \textbf{12/20} & \textbf{81,242} & \textbf{6,780.5} & $4.49\times$ time (incl.\ timeout); no rand KO \\
 \bottomrule
 \end{tabular}
 \end{fittable}
@@ -118,28 +123,28 @@ Apple M4 (16~GB) & \textbf{\texttt{M3} Cross-Arch ($-3.00$)} & \textbf{27/35 (77
 \subsection{Systems Payoff: Tight-VRAM Circuit Pinning and Zero-Shot Cross-Pack Transfer}
 \label{sec:pin_transfer}
 
-Because the 128 intersecting experts ($1.25\%$ of 10,240) absorb $9.26\%$ of all routed hits ($7.4\times$ concentration), pinning them in VRAM yields a pure systems win with zero logit distortion (Table~\ref{tab:pin_and_transfer}).
-In tight 16~GB-class VRAM partitioning on a 250.00~W RTX~3090 (2,048 residual VRAM slots on \texttt{Mih-4.1 Pro}), \texttt{--pin-experts-json} lifts circuit residency from 102/128 (86.57\% hit) to 128/128 (100.00\% hit), raises overall VRAM hit $+3.17\text{ pp}$ ($51.09\% \to 54.26\%$), cuts wall-clock time by $-20.3\%$ ($577.4 \to 460.1\text{ s}$), and lifts RealBench Suites~A+C to 34/35 (97.14\%: A=19/20, C=15/15).
-On an 80.00~W 16~GB Laptop RTX~4090 (1,445/10,240 residual VRAM slots, 0.0~MiB overhead), pinning those exact 128 experts lifts overall VRAM expert hit rate $+52.9\%$ relative ($14.72\% \to 22.50\%$), raises circuit hit from $14.03\% \to 100.00\%$, preserves 20/20 bit-exact Suite~A tokens (18,921 tokens), and cuts wall time by $-3.58\%$ ($549.92 \to 530.24\text{ s}$).
-Finally, zero-shot transfer of a \texttt{Daily}-calibrated QSA LoRA (\texttt{hh\_pi:1.0}) onto \texttt{MIH1 Base} (routing cosine 0.9494; \texttt{Daily} $\leftrightarrow$ \texttt{Pro} cosine 0.9916) preserves exact 32/35 accuracy while slashing completion tokens by $-62.7\%$ and wall-clock time by $-76.4\%$ ($4.24\times$ faster).
+Because the 128 intersecting experts ($1.25\%$ of 10,240) absorb $9.26\%$ of all routed hits ($7.4\times$ concentration), pinning them in VRAM (0.0~MiB additional storage at reported resolution) improves residency without router-logit perturbation (Table~\ref{tab:pin_and_transfer}).
+Under the tight 16~GB-class partition on a 250.00~W RTX~3090 (2,048 residual VRAM slots on \texttt{Mih-4.1 Pro}), \texttt{--pin-experts-json} lifts resident circuit experts from 102/128 to 128/128 (circuit hit rate $86.57\% \to 100.00\%$), raises overall VRAM hit rate by $+3.17\text{ pp}$ ($51.09\% \to 54.26\%$), and reduces elapsed time from 577.4 to 460.1~s ($-20.3\%$ run-total change); the unpinned and pinned runs passed 33/35 and 34/35 tasks and reported 81.08 and 79.02~tok/s, respectively.
+On an 80.00~W 16~GB Laptop RTX~4090 (1,445/10,240 residual VRAM slots, 0.0~MiB additional storage), both laptop runs passed 20/20 tasks and generated 18,921 tokens (token totals alone do not certify bit-level equality); overall hit rate rose from 14.72\% to 22.50\% ($+52.9\%$ relative on raw counts), circuit hit rate rose from 14.03\% to 100.00\%, and elapsed time fell from 549.92 to 530.24~s ($-3.58\%$).
+Finally, zero-shot transfer of a \texttt{Daily}-calibrated QSA LoRA (\texttt{hh\_pi:1.0}) onto \texttt{MIH1 Base} (routing cosine 0.9494; \texttt{Daily} $\leftrightarrow$ \texttt{Pro} cosine 0.9916) passed 32/35 in both configurations while output fell from 111,516 to 41,600 tokens ($-62.7\%$) and elapsed workload time fell from 671.1 to 158.2~s ($4.24\times$ workload-time ratio).
 
 \begin{table}[t]
 \centering
-\caption{Systems payoffs of Platonic routing invariance across 250.00~W RTX~3090 and 80.00~W 16~GB Laptop RTX~4090: tight-VRAM and live-load circuit pinning (\texttt{--pin-experts-json}, 0.0~MiB overhead) plus zero-shot cross-pack adapter transfer.}
+\caption{Systems payoffs of Platonic routing invariance across 250.00~W RTX~3090 and 80.00~W 16~GB Laptop RTX~4090: tight-VRAM and live-load circuit pinning (\texttt{--pin-experts-json}, 0.0~MiB additional storage at reported resolution) plus zero-shot cross-pack adapter transfer.}
 \label{tab:pin_and_transfer}
 \small
 \begin{fittable}
-\begin{tabular}{@{}llrrrrr@{}}
+\begin{tabular}{@{}llrrr@{}}
 \toprule
-Platform / Regime & Arm & Score & Suite A / C & Wall (s) & Delta Wall / Tokens & Residency / Alignment \\
+Platform / Regime & Arm & Elapsed / Agg & Delta Elapsed / Tokens & Residency / Hit Rate \\
 \midrule
-RTX 3090 Tight VRAM & \texttt{P0\_tight\_default} (OFF) & 33/35 (94.3\%) & 18/20 / 15/15 & 577.4 & Baseline & 102/128 (51.09\% overall) \\
-RTX 3090 Tight VRAM & \textbf{\texttt{P1\_tight\_circuit} (ON)} & \textbf{34/35 (97.1\%)} & \textbf{19/20} / 15/15 & \textbf{460.1} & \textbf{$-20.3\%$ wall} & \textbf{128/128 (54.26\% overall)} \\
-Laptop 4090 Tight VRAM & \textbf{128-Expert Pin (0.0~MiB)} & \textbf{20/20 A exact} & \textbf{20/20} (18,921t) & \textbf{530.2} & \textbf{$-3.58\%$ vs.\ 549.9~s} & \textbf{128/128 ($+52.9\%$ rel hit)} \\
-RTX 3090 $4\times 64\text{K}$ High Res. & 128-Expert Live Pin & 4/4 needles & --- & 200.65 agg & Neutral (vs.\ 200.57) & 116 $\to$ 128/128 ($+6.73\text{ pp}$) \\
+RTX 3090 Tight VRAM & \texttt{P0\_tight\_default} (OFF) & 577.4~s & Baseline (33/35; 81.08~tok/s) & 102/128 res.\ (51.09\% overall hit) \\
+RTX 3090 Tight VRAM & \textbf{\texttt{P1\_tight\_circuit} (ON)} & \textbf{460.1~s} & \textbf{$-20.3\%$ run total} (34/35; 79.02) & \textbf{128/128 res.\ (54.26\% overall hit)} \\
+Laptop 4090 Tight VRAM & \textbf{128-Expert Pin (0.0~MiB)} & \textbf{530.2~s} & \textbf{$-3.58\%$ vs.\ 549.9~s} (20/20, 18,921 tok) & \textbf{128/128 res.\ ($+52.9\%$ rel.\ hit)} \\
+RTX 3090 $4\times 64\text{K}$ High Res. & 128-Expert Live Pin & 200.65 agg & vs.\ 200.57 agg tok/s & 116 $\to$ 128/128 ($+9.375\text{ pp}$ res., $+6.73\text{ pp}$ hit) \\
 \midrule
-RTX 3090 Cross-Pack & \texttt{MIH1 Base} unadapted & 32/35 (91.4\%) & 17/20 / 15/15 & 671.1 & Baseline (111.5K tok) & Base $\leftrightarrow$ Daily 0.9494 \\
-RTX 3090 Cross-Pack & \textbf{\texttt{MIH1 Base} ZS \texttt{hh\_pi}} & \textbf{32/35 (91.4\%)} & 17/20 / 15/15 & \textbf{158.2} & \textbf{$-76.4\%$ ($4.24\times$) / $-62.7\%$} & 0 retraining, 0 recaptures \\
+RTX 3090 Cross-Pack & \texttt{MIH1 Base} unadapted & 671.1~s & Baseline (32/35; 111,516 tok) & Base $\leftrightarrow$ Daily 0.9494 \\
+RTX 3090 Cross-Pack & \textbf{\texttt{MIH1 Base} ZS \texttt{hh\_pi}} & \textbf{158.2~s} & \textbf{$4.24\times$ workload} (32/35; 41,600 tok) & 0 retraining, 0 recaptures \\
 \bottomrule
 \end{tabular}
 \end{fittable}
@@ -148,16 +153,19 @@ RTX 3090 Cross-Pack & \textbf{\texttt{MIH1 Base} ZS \texttt{hh\_pi}} & \textbf{3
 \subsection{Multi-Anchor Cross-Family Orthogonal Gearboxes}
 \label{sec:multibig_gearbox}
 
-Evaluating three large anchor models (\texttt{Qwen3-8B}, \texttt{Qwen3-14B}, and \texttt{Qwen2.5-14B-Instruct}) on NVIDIA A100-40GB, inter-anchor Platonic CKA remains remarkably high even across model generations: \texttt{Qwen3-8B} vs.\ \texttt{Qwen3-14B} $= 0.99888$, \texttt{Qwen3-8B} vs.\ \texttt{Qwen2.5-14B} $= 0.99201$, and \texttt{Qwen3-14B} vs.\ \texttt{Qwen2.5-14B} $= 0.99295$.
-Table~\ref{tab:gearbox_multibig} summarizes all seven arms on the 40-task strictly held-out verifiable benchmark (\texttt{Qwen3-1.7B} student, matching our single-anchor \texttt{VirtualProcrustes} 23/40 result).
-Orthogonal Shaft Procrustes (\texttt{Arm1}) and Rack-and-Pinion (\texttt{Arm2}) reach 23/40 (57.5\%, Code 8/10 $+20\text{ pp}$ over baseline, CKA 0.9973--0.9974, orthogonality error $3.22\times 10^{-15}$), outperforming matched verified-CoT rank-16 LoRA (\texttt{Arm6}: 12/40, Code 0/10, CKA 0.8514) by $+27.5\text{ pp}$.
-Inverting the orthogonal rotation (Reverse Gear \texttt{Arm3}, $(Q^\top, 1/g)$) reduces Code from 8/10 to 5/10 (23/40 $\to$ 21/40) and increases validation NLL from 0.3833 to 0.6423, proving directional causality.
-Meanwhile, the multi-anchor Cayley clutch (\texttt{Arm5}) lifts Logic from 0/4 to 3/4 ($+75\text{ pp}$) (at the cost of Coding 4/10, illustrating domain-specific trade-offs across orthogonal operators).
-In soft-logit distillation from \texttt{Qwen3-14B}, adding $K_{\text{big}}$ CKA regularization recovered $+4/40$ tasks over pure soft-KL ($13/40 \to 17/40$; Code $0/10 \to 4/10$).
+Evaluating three large anchor models (\texttt{Qwen3-8B}, \texttt{Qwen3-14B}, and \texttt{Qwen2.5-14B-Instruct}) on NVIDIA A100-40GB, inter-anchor Platonic CKA remains high across model generations: \texttt{Qwen3-8B} vs.\ \texttt{Qwen3-14B} $= 0.99888$, \texttt{Qwen3-8B} vs.\ \texttt{Qwen2.5-14B} $= 0.99201$, and \texttt{Qwen3-14B} vs.\ \texttt{Qwen2.5-14B} $= 0.99295$.
+Table~\ref{tab:gearbox_multibig} summarizes all seven arms on a 40-item strictly held-out verifiable task set (\texttt{Qwen3-1.7B} student).
+The original multi-anchor experiment recorded 23/40 for each of the two aligned arms (\texttt{Arm1} and \texttt{Arm2}) and 21/40 for the untouched student (from the marginal counts alone, exact paired $p \ge 0.50$; missing per-item pairing prevents a point estimate), while keeping CKA vs.\ base at 0.9973--0.9974 (orthogonality error $3.22\times 10^{-15}$) and lowering multi-anchor validation NLL from 0.4772 to 0.3833--0.3841 (versus CKA 0.8514 for matched verified-CoT rank-16 LoRA, \texttt{Arm6}).
+In a separate single-anchor (\texttt{L20}) control rerun against six perturbed controls (three shuffled seeds scoring 21, 20, and 23 out of 40; three random seeds scoring 21, 19, and 19), the real Procrustes map gained two tasks and lost none against the untouched student (exact McNemar $p=0.50$), while the tied shuffled seed exchanged one win each with the real map ($p=1.0$).
+Across tested gains in that controlled sweep, the real map reached a minimum validation NLL of 0.24654 at gain $\alpha=1.0$, compared with 0.33637 at $\alpha=0.15$ for the best of the six shuffled/random controls and 0.33441 untouched; at gain 0.75 the six control NLLs ranged from 4.69543 to 9.88395.
+We therefore make no task-accuracy claim against the student or against LoRA.
+Inverting the orthogonal rotation (Reverse Gear \texttt{Arm3}, $(Q^\top, 1/g)$) raised validation NLL from 0.3833 to 0.6423, consistent with directional sensitivity.
+Meanwhile, the iterative multi-anchor Cayley arm (\texttt{Arm5}) passed 3/4 logic tasks vs.\ 0/4 untreated while Coding fell from 6/10 to 4/10 and Math fell from 3/14 to 0/14.
+In the soft-logit distillation run from \texttt{Qwen3-14B} (Table~\ref{tab:gearbox_ablation}), adding $K_{\text{big}}$ CKA regularization raised teacher-alignment CKA from 0.9045 to 0.9265 over pure soft-KL; its 4-item task difference ($13/40 \to 17/40$) is not significant on a 40-item set (from the margins, exact McNemar $p \ge 0.125$).
 
 \begin{table}[t]
 \centering
-\caption{Multi-anchor cross-family Gearbox evaluation (A100-40GB, 40 strictly held-out verifiable tasks on \texttt{Qwen3-1.7B}; inter-anchor CKA $= 0.99295$ between \texttt{Qwen3-14B} and \texttt{Qwen2.5-14B}).}
+\caption{Multi-anchor cross-family Gearbox evaluation (A100-40GB, 40 strictly held-out verifiable tasks on \texttt{Qwen3-1.7B}; inter-anchor CKA $= 0.99295$ between \texttt{Qwen3-14B} and \texttt{Qwen2.5-14B}). For the original multi-anchor 23/40 vs.\ 21/40 counts, exact paired $p \ge 0.50$ from the margins; a separate single-anchor rerun gave exact $p = 0.50$ vs.\ the student and tied one shuffled seed at 23/40.}
 \label{tab:gearbox_multibig}
 \small
 \begin{fittable}
@@ -166,8 +174,8 @@ In soft-logit distillation from \texttt{Qwen3-14B}, adding $K_{\text{big}}$ CKA 
 Arm (Multi-Anchor Evaluation) & Held-Out / 40 & Code (/10) & JSON (/12) & Logic (/4) & Math (/14) & Val NLL & CKA vs.\ Base \\
 \midrule
 \texttt{Arm0\_Student\_Baseline} & 21/40 (52.5\%) & 6/10 & 12/12 & 0/4 & 3/14 & 0.4772 & 1.0000 \\
-\textbf{\texttt{Arm1\_Shaft\_Procrustes} $(Q, g)$} & \textbf{23/40 (57.5\%)} & \textbf{8/10} & 12/12 & 0/4 & 3/14 & 0.3833 & \textbf{0.9973} \\
-\textbf{\texttt{Arm2\_RackPinion} $(Q, g, +b)$} & \textbf{23/40 (57.5\%)} & \textbf{8/10} & 12/12 & 0/4 & 3/14 & 0.3841 & \textbf{0.9974} \\
+\texttt{Arm1\_Shaft\_Procrustes} $(Q, g)$ & 23/40 (57.5\%) & 8/10 & 12/12 & 0/4 & 3/14 & 0.3833 & \textbf{0.9973} \\
+\texttt{Arm2\_RackPinion} $(Q, g, +b)$ & 23/40 (57.5\%) & 8/10 & 12/12 & 0/4 & 3/14 & 0.3841 & \textbf{0.9974} \\
 \texttt{Arm3\_ReverseGear} $(Q^\top, 1/g)$ & 21/40 (52.5\%) & 5/10 & 12/12 & 0/4 & 4/14 & 0.6423 & 0.9948 \\
 \texttt{Arm4\_ContrastiveGear} ($\beta=0.25$) & 20/40 (50.0\%) & 8/10 & 12/12 & 0/4 & 0/14 & --- & 0.9973 \\
 \texttt{Arm5\_MultiBig\_ClutchCayley} & 19/40 (47.5\%) & 4/10 & 12/12 & \textbf{3/4} & 0/14 & 0.0442 & 0.8868 \\
@@ -182,9 +190,9 @@ Arm (Multi-Anchor Evaluation) & Held-Out / 40 & Code (/10) & JSON (/12) & Logic 
 
 Extending orthogonal alignment across unequal model widths ($4096 \leftrightarrow 2048$ between \texttt{Qwen3-8B} and \texttt{Qwen3-1.7B}), our rectangular Stiefel Procrustes evaluation (A100-40GB, 612.64~s) tests $Q Q^\top = I$ alongside selective middle-layer looping (\texttt{L12..L23} $\times 2$, $1.333\times$ target verification cost) and $K=8$ speculative drafting:
 \begin{itemize}
- \item \textbf{Cross-Dimension Stiefel Precision:} Rectangular Stiefel Procrustes achieves $\text{fwd\_cos} = 0.9997$, $\text{rev\_cos} = 0.9997$, $\text{ortho\_err} = 1.44\times 10^{-15}$ (unlooped) and $0.9995$, $\text{ortho\_err} = 8.88\times 10^{-16}$ (looped), proving lossless isometric projection across $2\times$ width ratios.
- \item \emph{Amortized Looped-Big Speculative Speedup ($4.484\times$):} Verifying $K=8$ drafts against the $1.333\times$-cost looped middle block (\texttt{L12..L23} $\times 2$) yields $\tau@K=8 = \mathbf{4.9785}$ (5.9785 tok/verify, 79.57\% Top-1 match), delivering $4.484\times$ net amortized speedup over unlooped single-token Big decode while nudging held-out accuracy from $19/40 \to 20/40$ (Math $0/14 \to 1/14$).
- \item \emph{Causal Proof of Closed-Loop Gearbox Speculation (Blackwell, 351.29~s):} KL-anchoring the \texttt{L12..L23} cam loop (Table~\ref{tab:closed_loop_causal}) preserves exact 19/40 accuracy (Code 7/10, JSON 12/12) while cutting Val NLL from $0.0003 \to \mathbf{0.0001}$ ($\alpha_{\text{cam}}=0.0975$). Injecting Big \texttt{L35} (4096-d) backward through the rectangular Stiefel Reverse Gear into Small (2048-d) lifts $K=8$ speculative acceptance $\tau$ from $5.900 \to \mathbf{6.050}$ ($+0.150$, Top-1 $76.67\% \to 78.33\%$) at \texttt{L20} ($\alpha=0.60$) and from $5.942 \to \mathbf{6.075}$ ($+0.133$, Top-1 $78.33\%$) on KL-Looped Big at \texttt{L27} ($\alpha=0.35$). Crucially, \texttt{L20 ShuffledControl} ($\alpha=0.60$) collapses $\tau$ to 4.525 ($-1.375$, Top-1 58.33\%)---establishing a $+1.525\;\tau$ / $+20.00\text{ pp}$ causal separation proving zero-deadlock bidirectional activation coupling across unequal widths.
+ \item \textbf{Cross-Dimension Stiefel Precision:} Rectangular Stiefel Procrustes achieves $\text{fwd\_cos} = 0.9997$, $\text{rev\_cos} = 0.9997$, $\text{ortho\_err} = 1.44\times 10^{-15}$ (unlooped) and $0.9995$, $\text{ortho\_err} = 8.88\times 10^{-16}$ (looped). Because a $2{,}048 \times 4{,}096$ matrix with orthonormal rows preserves norms on its row space while carrying a 2,048-dimensional kernel (its transpose embeds the 2,048-dimensional space isometrically), high post-projection cosine does not establish lossless recovery.
+ \item \emph{Layer-Count Speculative Estimate ($4.484\times$):} Verifying $K=8$ drafts against the $1.333\times$-layer-cost looped middle block (\texttt{L12..L23} $\times 2$) yields $\tau@K=8 = 4.9785$ (5.9785 tok/verify, 79.57\% Top-1 match), giving a $4.484\times$ layer-count estimate ($(4.9785 + 1)\times 36/48$, excluding draft and scheduling costs) while held-out accuracy moved from 19/40 to 20/40 (Math $0/14 \to 1/14$).
+ \item \emph{Causal Control of Closed-Loop Gearbox Speculation (Blackwell, 351.29~s):} KL-anchoring the \texttt{L12..L23} cam loop (Table~\ref{tab:closed_loop_causal}) preserves 19/40 accuracy (Code 7/10, JSON 12/12) while cutting Val NLL from $0.0003 \to 0.0001$ ($\alpha_{\text{cam}}=0.0975$). Injecting Big \texttt{L35} (4096-d) backward through the rectangular Stiefel Reverse Gear into Small (2048-d) lifts $K=8$ speculative acceptance $\tau$ from $5.900 \to 6.050$ ($+0.150$, Top-1 $76.67\% \to 78.33\%$) at \texttt{L20} ($\alpha=0.60$) and from $5.942 \to 6.075$ ($+0.133$, Top-1 $78.33\%$) on KL-Looped Big at \texttt{L27} ($\alpha=0.35$). Crucially, \texttt{L20 ShuffledControl} ($\alpha=0.60$) drops $\tau$ to 4.525 ($-1.375$, Top-1 58.33\%)---establishing a $+1.525\;\tau$ / $+20.00\text{ pp}$ causal separation with observed completion without deadlock across the tested trials.
 \end{itemize}
 
 \begin{table}[t]
@@ -212,14 +220,14 @@ Layer \& Arm (Single-Tap Coupling) & $\alpha$ & $\tau@K=8$ & Top-1 \% & Step-0 L
 \end{table}
 
 \paragraph{Zero-Backprop $K=12$ Closed-Loop Horizon (Blackwell, 320.41~s).}
-Extending closed-loop coupling to $K=12$ horizons and dual-tap (\texttt{L20+L27}) feedback (Table~\ref{tab:closed_loop_dualtap}) produces gains across both target quality and draft acceptance:
-(1) \textbf{KL-CamLoop beats Unlooped Big outright} (21/40 vs.\ 20/40);
-(2) \textbf{zero-backprop closed-form Stiefel ReverseGear} (\texttt{SingleTap\_L27\_Stiefel}: Big \texttt{L35} 4096-d $\to$ Small \texttt{L27} 2048-d) adds nearly $+1$ full accepted token per verify step, lifting $\tau@K=8$ from $5.7417 \to \mathbf{6.4083}$ ($+0.6666$), $\tau@K=12$ from $8.2667 \to \mathbf{9.2333}$ ($+0.9666$, 10.23 tok/verify), and Top-1 from $75.83\% \to \mathbf{84.17\%}$ ($+8.34\text{ pp}$)---delivering $+2.5500\;\tau@12$ causal separation over \texttt{DualTap\_ShuffledControl} (6.6833); and
-(3) \textbf{\texttt{DualTap\_LearnedKL\_UnloopedBig}} reaches 88.33\% Top-1 ($+11.66\text{ pp}$ over 76.67\%) while \texttt{DualTap\_L20\_L27\_LearnedKL} hits 87.50\% Top-1 and 8.4667 $\tau@12$ ($+1.7834$ over \texttt{ShuffledControl}), showing that closed-form orthogonal feedback maximizes multi-step acceptance length while a tiny learned KL gate maximizes step-0 Top-1 agreement.
+Extending closed-loop coupling to $K=12$ horizons and dual-tap (\texttt{L20+L27}) feedback across 120 anchor positions (Table~\ref{tab:closed_loop_dualtap}) produces gains across both target quality and draft acceptance:
+(1) KL-CamLoop keeps the looped Big model level with the unlooped one (21/40 vs.\ 20/40, a one-item difference);
+(2) \textbf{zero-backprop closed-form Stiefel ReverseGear} (\texttt{SingleTap\_L27\_Stiefel}: Big \texttt{L35} 4096-d $\to$ Small \texttt{L27} 2048-d) lifts $\tau@K=8$ from 5.7417 to 6.4083 ($+0.6667$), $\tau@K=12$ from 8.2667 to 9.2333 ($+0.9667$, 10.23 tok/verify), and Top-1 from 75.83\% to 84.17\% ($+8.33\text{ pp}$)---delivering $+2.5500\;\tau@12$ causal separation over \texttt{DualTap\_ShuffledControl} (6.6833); and
+(3) \textbf{\texttt{DualTap\_LearnedKL\_UnloopedBig}} reaches 88.33\% Top-1 ($+11.67\text{ pp}$ over 76.67\%) while \texttt{DualTap\_L20\_L27\_LearnedKL} hits 87.50\% Top-1 and 8.4667 $\tau@12$ ($+1.7833$ over \texttt{ShuffledControl}), showing that closed-form orthogonal feedback maximizes multi-step acceptance length while a tiny learned KL gate maximizes step-0 Top-1 agreement.
 
 \begin{table}[t]
 \centering
-\caption{Dual-tap closed-loop Gearbox speculation at $K=8$ and $K=12$ (Blackwell, 320.41~s; Big KL-CamLoop 21/40 beats Unlooped Big 20/40). Zero-backprop closed-form \texttt{SingleTap\_L27\_Stiefel} adds $+0.9666\;\tau@K=12$ ($+2.5500$ vs.\ \texttt{ShuffledControl}); \texttt{DualTap\_LearnedKL} hits 88.33\% Top-1.}
+\caption{Dual-tap closed-loop Gearbox speculation at $K=8$ and $K=12$ (Blackwell, 320.41~s, 120 anchors; Big KL-CamLoop 21/40 vs.\ Unlooped Big 20/40, within noise). Zero-backprop closed-form \texttt{SingleTap\_L27\_Stiefel} adds $+0.9667\;\tau@K=12$ ($+2.5500$ vs.\ \texttt{ShuffledControl}); \texttt{DualTap\_LearnedKL} hits 88.33\% Top-1 ($+11.67\text{ pp}$).}
 \label{tab:closed_loop_dualtap}
 \small
 \begin{fittable}
@@ -242,15 +250,15 @@ Arm (Dual-Tap Closed-Loop) & $\tau@K=8$ & $\tau@K=12$ & Top-1 \% & Step-0 Logit 
 \end{table}
 
 \paragraph{Honest Closed-Loop Boundary: Multi-Tap KV-Propagating Control (A100-40GB, 859.94~s, $N=11{,}881$ Full-Rank Shaft).}
-To test whether extending closed-loop Stiefel feedback from a single output tap (\texttt{L27}) into a deeper 3-layer KV-propagating mid-stack injection (\texttt{S14+S21+S27}, $\text{rev\_cos}=0.970$, $\text{ortho\_err}=2\times 10^{-15}$) further lifts an already high-agreement same-family drafter, we evaluate full end-to-end 24-task generation at $K=8$ and $K=12$ (Table~\ref{tab:closed_loop_kv_control}):
+To test whether extending closed-loop Stiefel feedback from a single output tap (\texttt{L27}) into a deeper 3-layer KV-propagating mid-stack injection (\texttt{S14+S21+S27}, per-tap reverse cosines 0.97019, 0.93743, and 0.84122; maximum orthogonality error $\approx 3.66\times 10^{-15}$) further lifts an already high-agreement same-family drafter, we evaluate full end-to-end 24-task generation at $K=8$ and $K=12$ (Table~\ref{tab:closed_loop_kv_control}):
 \begin{itemize}
- \item \emph{24/24 Bit-Exact Parity, 0 Deadlocks, and $+2.00\;\tau$ Causal Separation:} Every closed-loop arm achieves 24/24 bit-exact parity with zero deadlocks; at $K=12$, \texttt{K12\_MidStack\_RevGear\_a015} ($\tau = 9.0677$, 10.083 tok/verify, 133 passes) outperforms \texttt{K12\_ShuffledControl\_a025} ($\tau = 7.0723$, 166 passes, 107.6~s) by $+1.9954\;\tau$ ($+2.00\;\tau$ causal separation), confirming strong directional alignment across all three mid-stack KV-propagating layers.
+ \item \emph{24/24 Bit-Exact Parity, No Observed Deadlocks, and $+1.9202\;\tau$ Matched-Gain Separation:} Every closed-loop arm completed all 24 tested trials with 24/24 bit-exact parity and no deadlocks. At matched gain $\alpha=0.25$ and $K=12$, \texttt{K12\_MidStack\_RevGear\_a025} ($\tau = 8.9925$, $1{,}341/134 = 10.007$ tok/verify, 134 passes) outperformed \texttt{K12\_ShuffledControl\_a025} ($\tau = 7.0723$, 166 passes, 107.58~s) by $+1.9202\;\tau$ (the cross-gain comparison from $\alpha=0.15$ at 9.0677 to $\alpha=0.25$ shuffled is $+1.9954\;\tau$), confirming strong directional alignment across the three mid-stack layers.
  \item \textbf{Honest Negative Boundary:} Against an already-aligned frozen same-family drafter whose uncoupled baseline sits high at $\tau = 9.3077$ (10.315 tok/verify, 130 passes, 86.61~s), static zero-training residual addition gently perturbs the mid-stack KV manifold---$-0.2400\;\tau$ at $\alpha=0.15$ (9.0677), $-0.3152\;\tau$ at $\alpha=0.25$ (8.9925), and $-0.7434\;\tau$ at $\alpha=0.40$ (8.5643; $K=8$ $7.0663 \to 6.9231$). Contrasted with single-tap \texttt{L27} (which lifted a lower uncoupled baseline $8.2667 \to 9.2333$), this motivates testing a learned synchronizer clutch in Section~\ref{sec:clutch_closure}.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Honest closed-loop multi-tap KV-propagating causal control (A100-40GB, 859.94~s, $N=11{,}881$ full-rank 3-layer \texttt{S14+S21+S27} Stiefel shaft, $\text{rev\_cos}=0.970$, $\text{ortho\_err}=2\times 10^{-15}$). Achieves 24/24 bit-exact parity, 0 deadlocks, and $+1.9954\;\tau$ causal separation vs.\ shuffled, while showing zero-training static residual addition perturbs an already-aligned frozen drafter ($-0.2400\;\tau$ vs.\ 9.3077 uncoupled).}
+\caption{Honest closed-loop multi-tap KV-propagating causal control (A100-40GB, 859.94~s, $N=11{,}881$ full-rank 3-layer \texttt{S14+S21+S27} Stiefel shaft; per-tap reverse cosines 0.97019, 0.93743, 0.84122; max $\text{ortho\_err}\approx 3.66\times 10^{-15}$). Completes all 24 observed trials with 24/24 bit-exact parity, no deadlocks, and $+1.9202\;\tau$ matched-gain separation at $\alpha=0.25$ vs.\ shuffled, while static residual addition perturbs an already-aligned frozen drafter ($-0.2400\;\tau$ vs.\ 9.3077 uncoupled).}
 \label{tab:closed_loop_kv_control}
 \small
 \begin{fittable}
@@ -263,26 +271,26 @@ Arm (Multi-Tap KV Control) & $K$ & Mean $\tau$ & Tok / Verify & Verify Passes & 
 \midrule
 \texttt{K12\_Uncoupled\_LoopedBig} & 12 & \textbf{9.3077} & \textbf{10.315} & 130 & 24/24 & 86.61~s (15.48) \\
 \textbf{\texttt{K12\_MidStack\_RevGear\_a015}} & 12 & 9.0677 ($-0.24$) & 10.083 & 133 & \textbf{24/24} & 87.54~s (15.32) \\
-\texttt{K12\_MidStack\_RevGear\_a025} & 12 & 8.9925 ($-0.32$) & 10.008 & 134 & 24/24 & 87.77~s (15.28) \\
+\texttt{K12\_MidStack\_RevGear\_a025} & 12 & 8.9925 ($-0.32$) & 10.007 & 134 & 24/24 & 87.77~s (15.28) \\
 \texttt{K12\_MidStack\_RevGear\_a040} & 12 & 8.5643 ($-0.74$) & 9.579 & 140 & 24/24 & 91.25~s (14.70) \\
-\texttt{K12\_ShuffledControl\_a025} & 12 & 7.0723 ($-2.00$ vs.\ a015) & 8.078 & 166 & 24/24 & 107.58~s (12.47) \\
+\texttt{K12\_ShuffledControl\_a025} & 12 & 7.0723 ($-1.92$ vs.\ a025) & 8.078 & 166 & 24/24 & 107.58~s (12.47) \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\subsection{Zero-Shot Small$\to$Big Skill Gear Transfer and Weight-Folding}
+\subsection{Zero-Shot Small$\to$Big Skill Gear Transfer and Weight Folding}
 \label{sec:skill_transfer}
 
 To test whether a behavioral skill trained solely on a small model transfers zero-shot onto a $4.7\times$ larger model without a single Big gradient step, we train a formatting gear on \texttt{Qwen3-1.7B} ($d=2048$, lifting Small tag compliance $42.5\% \to 75.0\%$ and cutting NLL $1.3574 \to 1.0600$, A100-40GB, 336.09~s) and transport it across a 5-stage full-rank mean-centered Stiefel Platonic Shaft (\texttt{S14\_B18} through \texttt{S27\_B35}: forward cosine $0.8921\text{--}0.9889$, reverse cosine $0.9229\text{--}0.9691$, Stiefel orthogonality error $1.0\times 10^{-15}\text{--}4.4\times 10^{-15}$) directly onto frozen \texttt{Qwen3-8B} ($d=4096$; Table~\ref{tab:skill_transfer_linear}):
 \begin{itemize}
- \item \emph{Validation Sweet Spot ($\alpha=0.75$):} Zero-shot transfer jumps \texttt{Qwen3-8B}'s format-tag compliance from $47.5\% \to 75.0\%$ ($+27.5\text{ pp}$), matching \texttt{Small\_With\_Gear} (75.0\%) with zero Big fine-tuning while cutting validation NLL from $0.7743 \to \mathbf{0.5941}$ ($-0.1802$).
- \item \emph{Peak NLL Reduction vs.\ Honest Over-Steering Boundary ($\alpha=1.5$):} Optimizing purely for validation NLL selected $\alpha=1.5$, which cut held-out 40-task Big NLL by $-0.2568$ ($0.7743 \to \mathbf{0.5175}$) with a $+0.1646$ causal gap over \texttt{Big\_ShuffledShaft\_Control} (0.6821). However, at $\alpha=1.5$ free-generation tag compliance collapsed to 5.0\% (2/40 vs.\ 19/40 unadapted)---confirming that unbounded additive steering over-drives hidden norms past $\alpha > 0.75$ and directly motivating spherical norm-preserving retraction.
+ \item \emph{Validation Sweep ($\alpha=0.75$, $n=16$):} On 16 validation items, gain $\alpha=0.75$ produced 12/16 tags (75.0\%) and validation NLL 0.5941. Validation counts are reported separately from the 40-item held-out baseline (19/40 tags, NLL 0.7743).
+ \item \emph{Held-Out Over-Steering Boundary ($\alpha=1.5$, $n=40$):} Selecting $\alpha=1.5$ by validation NLL reduced 40-item held-out Big NLL from 0.7743 to 0.5175 ($-0.2568$, $+0.1646$ below \texttt{Big\_ShuffledShaft\_Control} at 0.6821), while free-generation tags fell from 19/40 (47.5\%) to 2/40 (5.0\%)---confirming that unbounded additive steering over-drives hidden norms at $\alpha=1.5$ and directly motivating spherical retraction.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Zero-shot Small$\to$Big skill gear transfer (A100-40GB, 336.09~s, \texttt{Qwen3-1.7B} $\to$ frozen \texttt{Qwen3-8B} across 5 Stiefel shafts at $\text{fwd\_cos}=0.892\text{--}0.989$, $\text{ortho\_err}\le 4.4\times 10^{-15}$). Validation $\alpha=0.75$ lifts tag compliance $+27.5\text{ pp}$ to 75.0\% while $\alpha=1.5$ maximizes NLL gain ($-0.2568$) but over-steers free generation.}
+\caption{Zero-shot Small$\to$Big skill gear transfer (A100-40GB, 336.09~s, \texttt{Qwen3-1.7B} $\to$ frozen \texttt{Qwen3-8B} across 5 Stiefel shafts at $\text{fwd\_cos}=0.892\text{--}0.989$, $\text{ortho\_err}\le 4.4\times 10^{-15}$). On 16 validation items, $\alpha=0.75$ yielded 12/16 tags and NLL 0.5941; on 40 held-out items, $\alpha=1.5$ reduced NLL from 0.7743 to 0.5175 while tags fell from 19/40 to 2/40.}
 \label{tab:skill_transfer_linear}
 \small
 \begin{fittable}
@@ -294,11 +302,11 @@ Held-Out \texttt{Small\_Base} (1.7B) & 0.00 & 1.3574 & 42.5\% & 17/40 & Unadapte
 Held-Out \texttt{Small\_With\_Gear} (1.7B) & 1.00 & 1.0600 & \textbf{75.0\%} & 30/40 & Source skill gear trained on 1.7B \\
 Held-Out \texttt{Big\_Base\_Unadapted} (8B) & 0.00 & 0.7743 & 47.5\% & 19/40 & Frozen 8B baseline (0 Big grads) \\
 \midrule
-Val Sweep \texttt{Val\_Alpha\_0.25 / 0.50} & 0.25 / 0.50 & 0.7181 / 0.6516 & \textbf{75.0\%} & 12/16 & Stable $+27.5\text{ pp}$ tag lift \\
-\textbf{Val Sweet Spot (\texttt{Val\_Alpha\_0.75})} & \textbf{0.75} & \textbf{0.5941} & \textbf{75.0\%} & \textbf{12/16} & \textbf{Best Pareto ($-0.180$ NLL, 75\% tags)} \\
+Val Sweep \texttt{Val\_Alpha\_0.25 / 0.50} & 0.25 / 0.50 & 0.7181 / 0.6516 & \textbf{75.0\%} & 12/16 & Val split ($n=16$, 12/16 tags) \\
+\textbf{Val Sweet Spot (\texttt{Val\_Alpha\_0.75})} & \textbf{0.75} & \textbf{0.5941} & \textbf{75.0\%} & \textbf{12/16} & Val split ($n=16$, NLL 0.5941) \\
 Val Sweep \texttt{Val\_Alpha\_1.0 / 1.5 / 2.0} & 1.0 / 1.5 / 2.0 & 0.545 / 0.509 / 0.594 & 50.0 / 6.3 / 0.0\% & 8 / 1 / 0 & Over-steering onset past $\alpha=0.75$ \\
 \midrule
-Held-Out \texttt{Big\_ZeroShot\_Transfer} & 1.50 & \textbf{0.5175 ($-0.257$)} & 5.0\% & 2/40 & $+0.1646$ causal gap; over-steers gen \\
+Held-Out \texttt{Big\_ZeroShot\_Transfer} & 1.50 & \textbf{0.5175 ($-0.257$)} & 5.0\% & 2/40 & $+0.1646$ causal gap; tags fall to 2/40 \\
 Held-Out \texttt{Big\_ShuffledShaft\_Control} & 1.50 & 0.6821 & 47.5\% & 19/40 & Random shaft control \\
 \bottomrule
 \end{tabular}
@@ -306,17 +314,17 @@ Held-Out \texttt{Big\_ShuffledShaft\_Control} & 1.50 & 0.6821 & 47.5\% & 19/40 &
 \end{table}
 
 \paragraph{Spherical RMS-Norm-Preserving Retraction Cures Over-Steering (A100-40GB, 370.66~s).}
-Directly testing the spherical retraction hypothesis on the exact same 5-stage full-rank Stiefel Platonic Shaft, we re-project each conjugated update back onto Big's pre-injection hypersphere $h_b^{\text{sph}} = \|h_b\|_2 \cdot (h_b + \Delta_b) / \|h_b + \Delta_b\|_2$ across $\alpha \in \{0.35, 0.55, 0.75, 0.95, 1.15, 1.35\}$ (Table~\ref{tab:skill_transfer_spherical}):
+Directly testing the spherical retraction hypothesis on the exact same 5-stage full-rank Stiefel Platonic Shaft, we re-project each conjugated update back onto Big's pre-injection hypersphere $h_b^{\text{sph}} = \|h_b\|_2 \cdot (h_b + \Delta_b) / \|h_b + \Delta_b\|_2$ whenever $h_b + \Delta_b \neq 0$ (falling back to $h_b$ if the updated vector vanishes) across $\alpha \in \{0.35, 0.55, 0.75, 0.90, 1.10, 1.35\}$ (Table~\ref{tab:skill_transfer_spherical}):
 \begin{itemize}
- \item \emph{Monotonic Validation Pareto Without Collapse ($n=16$):} Across all six gains $\alpha = 0.35 \to 1.35$, both Linear and Spherical transfer hold validation tag compliance flat at 75.0\% (12/16) with zero over-steering collapse, while Spherical beats Linear on validation NLL for every $\alpha \ge 0.75$ (0.4791 vs.\ 0.4977 at $\alpha=1.35$).
- \item \emph{Held-Out Big NLL Beats \texttt{Small\_With\_Gear} ($n=40$, $\alpha=1.35$):} \texttt{Big\_ZeroShot\_Spherical} slashes frozen 8B held-out NLL by $-0.2818$ ($0.7743 \to \mathbf{0.4925}$), outperforming both Linear (0.5049, $-0.2694$) and even the trained source model \texttt{Small\_With\_Gear} (0.5531) with \textbf{zero Big gradients}.
- \item \emph{Sharp $+35.0\text{ pp}$ Causal Tag Gap \& $+0.2703$ Causal NLL Gap:} Under identical spherical retraction at $\alpha=1.35$, \texttt{Big\_ShuffledShaft\_Control} collapses tag compliance to 12.5\% (5/40) and stalls NLL at 0.7628---confirming a $+35.0\text{ pp}$ causal tag gap (47.5\% spherical / 50.0\% linear vs.\ 12.5\% shuffled) and a $+0.2703$ causal NLL gap ($0.7628 - 0.4925$) while eliminating linear over-steering completely.
+ \item \emph{Validation Sweep Without Collapse ($n=16$):} Across all six gains $\alpha = 0.35 \to 1.35$, both Linear and Spherical transfer hold validation tag compliance flat at 75.0\% (12/16) with zero over-steering collapse, while Spherical beats Linear on validation NLL for every $\alpha \ge 0.75$ (0.4791 vs.\ 0.4977 at $\alpha=1.35$).
+ \item \emph{Held-Out Big NLL Beats \texttt{Small\_With\_Gear} ($n=40$, $\alpha=1.35$):} \texttt{Big\_ZeroShot\_Spherical} lowers frozen 8B held-out NLL by $-0.2818$ ($0.7743 \to 0.4925$), outperforming both Linear (0.5049, $-0.2694$) and the trained source model \texttt{Small\_With\_Gear} (0.5531) with zero Big gradients.
+ \item \emph{Sharp $+35.0\text{ pp}$ Causal Tag Gap \& $+0.2703$ Causal NLL Gap:} At $\alpha=1.35$, \texttt{Big\_ZeroShot\_Spherical} scored 19/40 tags (47.5\%, tying untreated \texttt{Big\_Base\_Unadapted} at 19/40, both with 1/40 exact match) and exceeded \texttt{Big\_ShuffledShaft\_Control} (5/40 = 12.5\%, NLL 0.7628) by $+35.0\text{ pp}$ on tags and $+0.2703$ on NLL ($0.7628 - 0.4925$) while eliminating linear over-steering.
  \item \textbf{Honest Base-Rate Boundary:} Because the prompted format tag already carried a 47.5\% (19/40) unadapted \texttt{Big\_Base} rate ($+0.0\text{ pp}$ spherical / $+2.5\text{ pp}$ linear over unadapted Big), we next test a strictly unhinted zero-baseline (\texttt{Base = 0\%}) novel protocol.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Spherical RMS-norm-preserving zero-shot Small$\to$Big skill gear transfer (A100-40GB, 370.66~s, \texttt{Qwen3-1.7B} $\to$ frozen \texttt{Qwen3-8B}, zero Big gradients). Spherical retraction at $\alpha=1.35$ cuts held-out Big NLL $-0.2818$ (beating \texttt{Small\_With\_Gear} 0.5531) and opens a $+35.0\text{ pp}$ causal tag gap and $+0.2703$ causal NLL gap over \texttt{Big\_ShuffledShaft\_Control}.}
+\caption{Spherical RMS-norm-preserving zero-shot Small$\to$Big skill gear transfer (A100-40GB, 370.66~s, \texttt{Qwen3-1.7B} $\to$ frozen \texttt{Qwen3-8B}, zero Big gradients; sweep $\alpha \in \{0.35, 0.55, 0.75, 0.90, 1.10, 1.35\}$). At $\alpha=1.35$, Spherical lowers held-out Big NLL $-0.2818$, ties untreated Big at 19/40 tags and 1/40 exact, and exceeds \texttt{Big\_ShuffledShaft\_Control} (5/40) by $+35.0\text{ pp}$ tags and $+0.2703$ NLL.}
 \label{tab:skill_transfer_spherical}
 \small
 \begin{fittable}
@@ -343,12 +351,12 @@ Directly addressing the prompted 47.5\% base-rate boundary, we define a strictly
 \begin{itemize}
  \item \emph{$3.75\times$ Zero-Shot Perplexity Reduction With Zero Big Fine-Tuning:} Training a 5-layer gear strictly on \texttt{Qwen3-1.7B} (lifting Small from $0.0\% \to 60.0\%$ tags and cutting Small NLL $4.3687 \to 0.4021$) and transporting it zero-shot onto frozen \texttt{Qwen3-8B} through the 5-stage full-rank Stiefel shaft cuts held-out Big NLL by $-1.3207$ ($3.3359 \to \mathbf{2.0152}$, a $3.75\times$ perplexity drop; Spherical $2.0334 = 3.68\times$) with \textbf{zero Big gradients}.
  \item \emph{Massive $+1.2983$ Causal NLL Gap vs.\ Shuffled Shaft:} Under identical $\alpha=1.85$ magnitude, \texttt{Big\_ShuffledShaft\_Control} stalls at 3.3135 NLL (virtually unchanged from 3.3359 baseline), confirming a $+1.2983$ causal NLL separation purely from exact Platonic alignment.
- \item \emph{Honest Sparse-5-Layer Free-Generation Boundary:} Despite moving frozen 8B's token likelihood $3.75\times$ closer to the novel protocol, injecting across only 5 sparse Stiefel layers leaves greedy free-generation tag emission at 0.0\% (0/40)---showing that crossing the greedy decoding threshold for an unseen syntax requires higher cross-layer actuation density.
+ \item \emph{Honest Sparse-5-Layer Free-Generation Boundary:} At $\alpha=1.85$ on the unhinted task, the $3.75\times$ perplexity reduction coexisted with 0/40 (0.0\%) greedy free-generation tag emission; no minimum required cross-layer actuation depth follows from this single sweep.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Unhinted zero-baseline novel protocol transfer (A100-40GB, 288.22~s, \texttt{<MU\_DSL>\{"v": "..."\}</MU\_DSL>}, \texttt{Small\_Base = 0\%}, \texttt{Big\_Base = 0\%}, zero Big fine-tuning). Zero-shot 5-layer Stiefel transfer delivers a $3.75\times$ perplexity drop ($-1.3207$ NLL, $+1.2983$ causal gap vs.\ shuffled), while honestly disclosing 0\% sparse-5L free-gen tag emission.}
+\caption{Unhinted zero-baseline novel protocol transfer (A100-40GB, 288.22~s, \texttt{<MU\_DSL>\{"v": "..."\}</MU\_DSL>}, \texttt{Small\_Base = 0\%}, \texttt{Big\_Base = 0\%}, zero Big fine-tuning). Zero-shot 5-layer Stiefel transfer delivers a $3.75\times$ perplexity drop ($-1.3207$ NLL, $+1.2983$ causal gap vs.\ shuffled) alongside 0/40 greedy free-generation tags.}
 \label{tab:skill_transfer_unhinted}
 \small
 \begin{fittable}
@@ -368,46 +376,46 @@ Arm (Unhinted Schema, Held-Out $n=40$) & Held-Out NLL & Tag Compliance & Exact M
 \end{fittable}
 \end{table}
 
-\paragraph{Zero-Inference-Cost Weight-Folding Identity \& Orthogonal Stiefel vs.\ Unconstrained Ridge Spectral Blowup (A100-40GB, 318.26~s).}
-Testing whether denser 10-layer linear gears can fold directly into target weights at zero runtime cost and whether unconstrained dense Ridge can substitute for orthogonal Stiefel shafts in multi-layer conjugated transfer yields two decisive structural proofs (Table~\ref{tab:weight_folding_ridge_blowup}):
+\paragraph{Linear Weight Folding \& Multi-Layer Stiefel vs.\ Unconstrained Ridge (A100-40GB, 318.26~s).}
+Testing whether a denser 10-layer linear gear can be folded into existing weights and comparing 5-stage orthogonal Stiefel transfer against an unconstrained 10-layer Ridge bridge yields two structural observations (Table~\ref{tab:weight_folding_ridge_blowup}):
 \begin{itemize}
- \item \emph{Zero-Inference-Cost Weight-Folding Identity ($5.86 \times 10^{-3}$):} Training a purely linear foldable 10-layer gear on \texttt{Qwen3-1.7B} lifts unhinted \texttt{<MU\_DSL>} open and full-tag emission from 0.0\% (0/40) $\to$ 100.0\% (40/40) (NLL $4.3687 \to 4.1394$) and folds directly into the layer weights with a maximum numerical discrepancy of only $5.86 \times 10^{-3}$---proving zero-latency runtime foldability.
- \item \emph{Why Orthogonal Stiefel ($\|Q\|_2 = 1$) Is Strictly Required Over Unconstrained Ridge:} Substituting an unconstrained bidirectional 10-layer Ridge bridge in place of the unit-norm Orthogonal Stiefel shaft ($\|Q\|_2 = 1$, Table~\ref{tab:skill_transfer_unhinted}, 2.0152 NLL) caused severe multi-layer spectral amplification: \texttt{Big\_ZeroShot\_10L\_Lin} ($\alpha=0.5$) exploded to 17.0832 NLL (\texttt{Sph} 18.3100 NLL, \texttt{Shuffled10L} 19.8309 NLL, all 0.0\% tags; $+2.7477$ causal margin vs.\ shuffled). This establishes an exact architectural split: unconstrained Ridge excels on \emph{single-tap} mid-network prefill handoffs (Section~\ref{sec:prefill_skip}), whereas \emph{multi-layer conjugated} skill transfer strictly requires norm-preserving Orthogonal Stiefel operators ($\|Q\|_2 = 1$) so spectral gain never compounds across layers.
+ \item \emph{Linear Weight Folding (max $|\Delta| = 5.86 \times 10^{-3}$):} Training a purely linear foldable 10-layer gear on \texttt{Qwen3-1.7B} lifts unhinted \texttt{<MU\_DSL>} open and full-tag emission from 0.0\% (0/40) to 100.0\% (40/40) (NLL $4.3687 \to 4.1394$). The linear update was folded into existing weights with a maximum observed absolute difference of 0.005859375 ($5.86 \times 10^{-3}$); this eliminates an extra logical layer but does not establish zero latency cost or bit equality.
+ \item \emph{Multi-Layer Stability Contrast (5L Stiefel vs.\ 10L Ridge):} Contrasted with the 5-stage orthogonal Stiefel shaft ($\|Q\|_2 = 1$, Table~\ref{tab:skill_transfer_unhinted}, 2.0152 NLL), an unconstrained bidirectional 10-layer Ridge bridge suffered severe spectral instability: \texttt{Big\_ZeroShot\_10L\_Lin} ($\alpha=0.5$) diverged to 17.0832 NLL (\texttt{Sph} 18.3100 NLL, \texttt{Shuffled10L} 19.8309 NLL, all 0.0\% tags; $+2.7477$ gap vs.\ shuffled). An operator norm of one limits amplification by that linear map, while full residual-block bounds also depend on the residual function and gain; non-orthogonal maps such as $0.5 I$ are also contractive, and the 5-stage Stiefel and 10-stage Ridge runs differ in depth and cannot establish necessity.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Zero-inference-cost weight-folding identity and Orthogonal Stiefel vs.\ unconstrained 10-layer Ridge spectral-blowup proof (A100-40GB, 318.26~s, \texttt{<MU\_DSL>} unhinted protocol; zero-cost weight-fold err $= 5.86 \times 10^{-3}$). Contrasting Stiefel ($\|Q\|_2 = 1$, 2.0152 NLL) against unconstrained 10-layer Ridge (17.0832 NLL) proves orthogonality is strictly mandatory for conjugated multi-layer transfer.}
+\caption{Linear weight folding and 5-layer Stiefel vs.\ unconstrained 10-layer Ridge contrast (A100-40GB, 318.26~s, \texttt{<MU\_DSL>} unhinted protocol; folded-weight max abs.\ diff.\ $= 0.005859375$). The 10-layer unconstrained Ridge arm diverged to 17.0832 NLL, contrasting with 2.0152 NLL under 5-layer Stiefel transfer.}
 \label{tab:weight_folding_ridge_blowup}
 \small
 \begin{fittable}
 \begin{tabular}{@{}lrrrl@{}}
 \toprule
-Arm (Weight-Folding \& Ridge Ablation, $n=40$) & Held-Out NLL & Emits \texttt{<MU\_DSL>} & Full Tag & Structural Finding \\
+Arm (Weight Folding \& Ridge Ablation, $n=40$) & Held-Out NLL & Emits \texttt{<MU\_DSL>} & Full Tag & Structural Finding \\
 \midrule
 \texttt{Small\_Base} (1.7B) & 4.3687 & 0.0\% (0/40) & 0.0\% (0/40) & Zero-baseline small model \\
-\textbf{\texttt{Small\_With\_10L\_FoldableGear}} & 4.1394 & \textbf{100.0\% (40/40)} & \textbf{100.0\% (40/40)} & \textbf{Zero-cost fold err $5.86 \times 10^{-3}$} \\
+\textbf{\texttt{Small\_With\_10L\_FoldableGear}} & 4.1394 & \textbf{100.0\% (40/40)} & \textbf{100.0\% (40/40)} & Folded into weights; max $|\Delta|=5.86\times 10^{-3}$ \\
 \texttt{Big\_Base\_Unadapted} (8B) & 3.3359 & 0.0\% (0/40) & 0.0\% (0/40) & Frozen 8B baseline \\
 \midrule
-5L Stiefel Ref.\ ($\|Q\|_2=1$, Table~\ref{tab:skill_transfer_unhinted}) & \textbf{2.0152 ($-1.321$)} & 0.0\% (0/40) & 0.0\% (0/40) & \textbf{$3.75\times$ PPL drop (norm-safe)} \\
-\texttt{Big\_ZeroShot\_10L\_Lin} ($\alpha=0.5$) & 17.0832 & 0.0\% (0/40) & 0.0\% (0/40) & Ridge spectral blowup ($+2.75$ vs.\ shuf) \\
-\texttt{Big\_ZeroShot\_10L\_Sph} ($\alpha=0.5$) & 18.3100 & 0.0\% (0/40) & 0.0\% (0/40) & Unconstrained Ridge instability \\
+5L Stiefel Ref.\ ($\|Q\|_2=1$, Table~\ref{tab:skill_transfer_unhinted}) & \textbf{2.0152 ($-1.321$)} & 0.0\% (0/40) & 0.0\% (0/40) & \textbf{$3.75\times$ PPL drop (5L Stiefel)} \\
+\texttt{Big\_ZeroShot\_10L\_Lin} ($\alpha=0.5$) & 17.0832 & 0.0\% (0/40) & 0.0\% (0/40) & 10L Ridge blowup ($+2.75$ vs.\ shuf) \\
+\texttt{Big\_ZeroShot\_10L\_Sph} ($\alpha=0.5$) & 18.3100 & 0.0\% (0/40) & 0.0\% (0/40) & Unconstrained 10L Ridge instability \\
 \texttt{Big\_Shuffled10L\_Ctrl} ($\alpha=0.5$) & 19.8309 & 0.0\% (0/40) & 0.0\% (0/40) & Shuffled 10L control \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\subsection{Zero-Training Hybrid Small$\to$Big Early-Exit Prefill Acceleration}
+\subsection{Zero-Training Hybrid Small$\to$Big Early-Exit Prefill Handoffs}
 \label{sec:prefill_skip}
 
-Next, we test whether a small model (\texttt{Qwen3-1.7B}) can execute the early 25\%--75\% of a prompt prefill and hand its hidden sequence directly into the upper layers of a frozen $4.7\times$ larger model (\texttt{Qwen3-8B}) through a closed-form full-rank Platonic Shaft (10,173 tokens $\gg d_s = 2048$, Blackwell, 127.73~s) with \textbf{zero fine-tuning} (Table~\ref{tab:prefill_handoff}):
+Next, we test whether a small model (\texttt{Qwen3-1.7B}) can execute the early 25\%--75\% of a prompt prefill and hand its hidden sequence directly into the upper layers of a frozen $4.7\times$ larger model (\texttt{Qwen3-8B}) through a closed-form full-rank Platonic Shaft (10,173 tokens $\gg d_s = 2048$, Blackwell, 127.73~s) with zero fine-tuning (Table~\ref{tab:prefill_handoff}):
 \begin{itemize}
- \item \emph{25\% Big Prefill Skipped (\texttt{Early9L} Ridge):} Reaches 81.41\% Top-1 and 95.00\% Top-5 agreement with exact unmodified 8B prefill ($\text{KL} = 0.7171$, final logit cosine $= 0.9346$), cutting evaluation wall time from $1.46\text{ s} \to 1.18\text{ s}$ ($1.24\times$ faster) even on short prompts.
- \item \emph{50\% Big Prefill Skipped (\texttt{Half18L} Ridge / \texttt{RidgePlusMLP}):} Pure closed-form Ridge achieves 80.78\% Top-1 and 93.67\% Top-5 ($\text{KL} = 0.7706$, logit cosine $= 0.9347$, $0.99\text{ s}$ = $1.47\times$ faster wall). Adding a nonlinear MLP residual (\texttt{RidgePlusMLP}) nudges Top-1 by only $+0.16\text{ pp}$ to 80.94\% ($\text{KL} = 0.7740$, 93.67\% Top-5), proving that virtually the entire cross-scale representation map is linear.
- \item \emph{75\% Big Prefill Skipped (\texttt{Deep27L} Ridge):} Skipping three-quarters of 8B's layers still retains 78.44\% Top-1 and 90.94\% Top-5 ($\text{KL} = 1.0580$, logit cosine $= 0.9150$) while accelerating evaluation wall time to $0.80\text{ s}$ ($1.83\times$ faster).
- \item \emph{Total Causal Separation vs.\ Shuffled Shaft (\texttt{0.00\%} Top-1):} At identical 50\% layer skip, \texttt{ShuffledShaft\_Control\_18L} collapses completely to 0.00\% Top-1, 0.86\% Top-5, $\text{KL} = 14.8642$, and logit cosine $0.2876$---proving that 100\% of the transfer originates from exact Platonic alignment rather than statistical priors or upper-layer recovery.
- \item \textbf{Ridge vs.\ Pure Stiefel Diagnostic:} Across all three cut depths, closed-form Ridge beats pure Stiefel by $+5.4\text{ to }+7.9\text{ pp}$ Top-1 (e.g.\ 80.78\% vs.\ 72.97\% at 50\% skip) because direct mid-network handoff across unequal widths ($2048 \to 4096$) benefits from linear per-dimension variance scaling while still requiring zero backpropagation.
+ \item \emph{25\% Big Prefill Skipped (\texttt{Early9L} Ridge):} Reaches 81.41\% Top-1 and 95.00\% Top-5 agreement with exact unmodified 8B prefill ($\text{KL} = 0.7171$, final logit cosine $= 0.9346$), cutting short-prompt evaluation wall time from $1.46\text{ s} \to 1.18\text{ s}$ ($1.24\times$).
+ \item \emph{50\% Big Prefill Skipped (\texttt{Half18L} Ridge / \texttt{RidgePlusMLP}):} Pure closed-form Ridge achieves 80.78\% Top-1 and 93.67\% Top-5 ($\text{KL} = 0.7706$, logit cosine $= 0.9347$, $0.99\text{ s}$ = $1.47\times$). Adding a nonlinear MLP residual (\texttt{RidgePlusMLP}) nudges Top-1 by $+0.16\text{ pp}$ to 80.94\% ($\text{KL} = 0.7740$, 93.67\% Top-5), indicating a small nonlinear residual on this dataset without decomposing the source of all transfer.
+ \item \emph{75\% Big Prefill Skipped (\texttt{Deep27L} Ridge):} Skipping three-quarters of 8B's layers retains 78.44\% Top-1 and 90.94\% Top-5 ($\text{KL} = 1.0580$, logit cosine $= 0.9150$) at $0.80\text{ s}$ evaluation time ($1.83\times$).
+ \item \emph{Matched 50\%-Skip Shuffled Control (\texttt{0.00\%} Top-1):} At identical 50\% layer skip, \texttt{ShuffledShaft\_Control\_18L} collapses to 0.00\% Top-1, 0.86\% Top-5, $\text{KL} = 14.8642$, and logit cosine $0.2876$, establishing a matched 80.78\% vs.\ 0.00\% causal gap at 50\% skip (we do not reuse this 50\% shuffled control as a matched baseline at 25\% or 75\% skip).
+ \item \textbf{Ridge vs.\ Pure Stiefel Diagnostic:} Across all three cut depths, closed-form Ridge beats pure Stiefel by $+5.4\text{ to }+7.9\text{ pp}$ Top-1 (e.g.\ 80.78\% vs.\ 72.97\% at 50\% skip) because direct mid-network handoff across unequal widths ($2048 \to 4096$) benefits from linear per-dimension variance scaling while requiring zero backpropagation.
 \end{itemize}
 
 \begin{table}[t]
@@ -435,59 +443,58 @@ Arm (Prefill Handoff) & Big Skip & Top-1 vs.\ Big & Top-5 Match & KL vs.\ Big & 
 \end{fittable}
 \end{table}
 
-\paragraph{Long-Context (1K--4K) Prefill Latency \& LoRA-Overfit Control (Blackwell, 20.93~s).}
-Benchmarking real end-to-end prefill latency across $1\text{K}$, $2\text{K}$, and $4\text{K}$ token sequences alongside an end-to-end \texttt{LogitKL\_LoRA128} fine-tuning arm (Table~\ref{tab:prefill_longctx}) confirms two complementary findings:
-(1) 75\% Big Prefill Skip (\texttt{Deep27L\_Ridge\_ZeroTrain}) delivers genuine long-context wall-clock acceleration across every sequence length---$1.53\times$ at 1,024 tok ($60.27 \to 39.46\text{ ms}$), $1.51\times$ at 2,048 tok ($109.25 \to 72.47\text{ ms}$), and $1.46\times$ at 4,096 tok ($219.92 \to 150.33\text{ ms}$)---at 77.81\% Top-1 / 90.70\% Top-5 ($\text{KL} = 1.0695$), while \texttt{Half18L} (50\% skip, 78.52\% Top-1 / 90.86\% Top-5) scales from $1.10\times$ (1K) to $1.05\times$ (2K) and $0.99\times$ parity (4K) as running all of 1.7B plus half of 8B approaches full-8B attention cost; and
-(2) Honest Negative Control (\texttt{LogitKL\_LoRA128} Overfits): unregularized rank-128 LoRA fine-tuning on the shaft \emph{degraded} held-out Top-1 below zero-training closed-form Ridge at both 50\% skip ($78.52\% \to 72.27\%$, $-6.25\text{ pp}$, $\text{KL}\;1.0059 \to 1.2119$, logit cosine $0.8900 \to 0.6409$) and 75\% skip ($77.81\% \to 75.47\%$, $\text{KL}\;1.0695 \to 1.2002$), while \texttt{Half18L\_ShuffledControl} collapsed to 0.00\% Top-1 ($\text{KL} = 14.9507$), reinforcing that closed-form Ridge stays strictly Pareto-dominant over unconstrained LoRA adaptation.
+\paragraph{Long-Context (1K--4K) Uncached Forward Timing \& LoRA-Overfit Control (Blackwell, 20.93~s).}
+Benchmarking uncached forward time across $1\text{K}$, $2\text{K}$, and $4\text{K}$ token sequences (KV caching disabled; these timers do not measure first-token latency or production cache construction) alongside an end-to-end \texttt{LogitKL\_LoRA128} fine-tuning arm (Table~\ref{tab:prefill_longctx}) yields two separate observations:
+(1) The timed 1K--4K uncached forward passes ran the trained rank-128 LoRA handoff modules: \texttt{Deep27L\_LogitKL\_LoRA128} (75\% skip; 75.47\% Top-1, 88.36\% Top-5, $\text{KL}=1.2002$) ran in 39.46~ms ($1.53\times$), 72.47~ms ($1.51\times$), and 150.33~ms ($1.46\times$) versus 60.27, 109.25, and 219.92~ms for full 8B, while \texttt{Half18L\_LogitKL\_LoRA128} (50\% skip; 72.27\% Top-1, 88.75\% Top-5, $\text{KL}=1.2119$) ran in 54.92~ms ($1.10\times$), 103.57~ms ($1.05\times$), and 222.13~ms ($0.99\times$); and
+(2) On fidelity alone, zero-training closed-form Ridge outperformed \texttt{LogitKL\_LoRA128} at both 50\% skip (78.52\% vs.\ 72.27\% Top-1, $\text{KL}\;1.0059$ vs.\ 1.2119, logit cosine 0.8900 vs.\ 0.6409) and 75\% skip (77.81\% vs.\ 75.47\% Top-1, $\text{KL}\;1.0695$ vs.\ 1.2002), while \texttt{Half18L\_ShuffledControl} fell to 0.00\% Top-1 ($\text{KL}=14.9507$). The 1K--4K uncached forward pass of the zero-training Ridge arms was not timed in this run.
 
 \begin{table}[t]
 \centering
-\caption{Long-context (1K--4K) real wall-clock prefill speedup and \texttt{LogitKL\_LoRA128} negative control (Blackwell RTX~PRO~6000, 20.93~s, 10,173-tok shaft). Zero-training \texttt{Deep27L} Ridge speeds up real 1K--4K prefill $1.46\times\text{--}1.53\times$ while beating unregularized \texttt{LoRA128} on every metric.}
+\caption{Long-context (1K--4K) uncached forward time and \texttt{LogitKL\_LoRA128} comparison (Blackwell RTX~PRO~6000, 20.93~s, 10,173-tok shaft; KV cache disabled). Elapsed times belong to the trained rank-128 arms actually timed; zero-training Ridge arms achieved higher Top-1 and lower KL, and their 1K--4K forward passes were unmeasured.}
 \label{tab:prefill_longctx}
 \small
 \begin{fittable}
 \begin{tabular}{@{}lrrrrrrr@{}}
 \toprule
-Arm (1K--4K Prefill) & Skip & Top-1 & Top-5 & KL & 1K Wall & 2K Wall & 4K Wall \\
+Arm (1K--4K Uncached Fwd) & Skip & Top-1 & Top-5 & KL & 1K Fwd & 2K Fwd & 4K Fwd \\
 \midrule
 Exact \texttt{Qwen3-8B} (36L) & 0\% & 100.0\% & 100.0\% & 0.0000 & 60.27~ms & 109.25~ms & 219.92~ms \\
-\textbf{\texttt{Half18L\_Ridge\_ZeroTrain}} & \textbf{50\%} & \textbf{78.52\%} & \textbf{90.86\%} & \textbf{1.0059} & 54.92~ms ($1.10\times$) & 103.57~ms ($1.05\times$) & 222.13~ms ($0.99\times$) \\
-\texttt{Half18L\_LogitKL\_LoRA128} & 50\% & 72.27\% & 88.75\% & 1.2119 & \multicolumn{3}{c}{Overfits: $-6.25\text{ pp}$ Top-1, cos $0.890 \to 0.641$} \\
+\textbf{\texttt{Half18L\_Ridge\_ZeroTrain}} & \textbf{50\%} & \textbf{78.52\%} & \textbf{90.86\%} & \textbf{1.0059} & unmeasured & unmeasured & unmeasured \\
+\texttt{Half18L\_LogitKL\_LoRA128} & 50\% & 72.27\% & 88.75\% & 1.2119 & 54.92~ms ($1.10\times$) & 103.57~ms ($1.05\times$) & 222.13~ms ($0.99\times$) \\
 \texttt{Half18L\_ShuffledControl} & 50\% & 0.00\% & 2.11\% & 14.9507 & \multicolumn{3}{c}{Causal collapse (cos $-0.0129$)} \\
-\textbf{\texttt{Deep27L\_Ridge\_ZeroTrain}} & \textbf{75\%} & \textbf{77.81\%} & \textbf{90.70\%} & \textbf{1.0695} & \textbf{39.46~ms ($1.53\times$)} & \textbf{72.47~ms ($1.51\times$)} & \textbf{150.33~ms ($1.46\times$)} \\
-\texttt{Deep27L\_LogitKL\_LoRA128} & 75\% & 75.47\% & 88.36\% & 1.2002 & \multicolumn{3}{c}{Overfits: $-2.34\text{ pp}$ Top-1, cos $0.847 \to 0.689$} \\
+\textbf{\texttt{Deep27L\_Ridge\_ZeroTrain}} & \textbf{75\%} & \textbf{77.81\%} & \textbf{90.70\%} & \textbf{1.0695} & unmeasured & unmeasured & unmeasured \\
+\texttt{Deep27L\_LogitKL\_LoRA128} & 75\% & 75.47\% & 88.36\% & 1.2002 & \textbf{39.46~ms ($1.53\times$)} & \textbf{72.47~ms ($1.51\times$)} & \textbf{150.33~ms ($1.46\times$)} \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\paragraph{True Early-Exit Flash SDPA (1K--8K) Speedup \& 3-Tap Negative Control (A100-40GB, 160.5~s, 11,881 Shaft Tokens).}
-Truncating the small model cleanly at its matched early-exit depth (\texttt{Small 0..13} $\to$ \texttt{Big 18..35} for 50\% skip; \texttt{Small 0..20} $\to$ \texttt{Big 27..35} for 75\% skip) eliminates redundant upper small-model layers and unlocks flat, consistent real Flash SDPA speedups all the way to 8,192 tokens with \textbf{zero fine-tuning} (Table~\ref{tab:prefill_early_exit}):
+\paragraph{Early-Exit Flash SDPA (1K--8K) Uncached Forward Timing \& Single-Tap vs.\ 3-Tap Separation (A100-40GB, 160.5~s, 11,881 Shaft Tokens).}
+Truncating the small model at its matched early-exit depth (\texttt{Small 0..13} $\to$ \texttt{Big 18..35} for 50\% skip; \texttt{Small 0..20} $\to$ \texttt{Big 27..35} for 75\% skip) was evaluated for fidelity on single-tap and three-tap Ridge maps and timed on uncached forward passes (KV caching disabled) for the three-tap maps (Table~\ref{tab:prefill_early_exit}):
 \begin{itemize}
- \item \emph{75\% Big Skip (\texttt{Deep27L\_SingleTap\_Ridge}):} Accelerates real Flash SDPA prefill $1.82\times$ at 1K ($98.62 \to 54.19\text{ ms}$), $1.85\times$ at 2K ($183.95 \to 99.17\text{ ms}$), $1.82\times$ at 4K ($363.35 \to 199.09\text{ ms}$), and $1.87\times$ at 8K ($765.61 \to 408.84\text{ ms}$) while beating \texttt{Small\_1.7B\_Alone} (64.69\% Top-1, $\text{KL}=2.2699$) by $+12.26\text{ pp}$ Top-1 (76.95\%) and slashing KL $-50.4\%$ ($\text{KL}=1.1252$, 90.55\% Top-5).
- \item \emph{50\% Big Skip (\texttt{Half18L\_SingleTap\_Ridge}):} Accelerates real Flash SDPA prefill $1.43\times / 1.42\times / 1.41\times / 1.44\times$ across 1K--8K ($765.61 \to 533.22\text{ ms}$ at 8K) while lifting Top-1 $+13.36\text{ pp}$ above Small Alone (78.05\%, 90.70\% Top-5) and cutting KL $-54.4\%$ ($\text{KL}=1.0341$) vs.\ \texttt{Half18L\_ShuffledControl} at 0.62\% Top-1 ($\text{KL}=13.3565$).
- \item \emph{Honest Negative Control (3-Tap Ridge Overfits):} Concatenating three small-model taps ($6{,}144 \to 4{,}096$) degraded both cut depths severely---\texttt{Half18L\_3Tap\_Ridge} dropped $-22.35\text{ pp}$ ($78.05\% \to \mathbf{55.70\%}$, $\text{KL}=3.2604$) and \texttt{Deep27L\_3Tap\_Ridge} dropped $-14.76\text{ pp}$ ($76.95\% \to \mathbf{62.19\%}$, $\text{KL}=2.9937$)---confirming that clean single-tap matched-depth handoff is strictly Pareto-dominant over multi-tap concatenation.
+ \item \emph{Timed Three-Tap Uncached Forward Passes (1K--8K):} At 8K, the three-tap 75\%-skip forward pass (\texttt{Deep27L\_3Tap\_Ridge}) took 408.84~ms versus 765.61~ms for full 8B ($1.87\times$; 54.19~ms [$1.82\times$] at 1K, 99.17~ms [$1.85\times$] at 2K, 199.09~ms [$1.83\times$] at 4K), while the three-tap 50\%-skip pass (\texttt{Half18L\_3Tap\_Ridge}) took 68.99, 129.79, 257.88, and 533.22~ms ($1.44\times$ at 8K). However, concatenating three taps ($6{,}144 \to 4{,}096$) degraded agreement below \texttt{Small\_1.7B\_Alone} (64.69\% Top-1): \texttt{Deep27L\_3Tap\_Ridge} reached 62.19\% Top-1 ($\text{KL}=2.9937$) and \texttt{Half18L\_3Tap\_Ridge} reached 55.70\% Top-1 ($\text{KL}=3.2604$).
+ \item \emph{Untimed Single-Tap Fidelity Rows:} On fidelity alone, single-tap matched-depth Ridge outperformed \texttt{Small\_1.7B\_Alone} (64.69\% Top-1, $\text{KL}=2.2699$) by $+12.26\text{ pp}$ at 75\% skip (\texttt{Deep27L\_SingleTap\_Ridge}: 76.95\% Top-1, 90.55\% Top-5, $\text{KL}=1.1252$) and $+13.36\text{ pp}$ at 50\% skip (\texttt{Half18L\_SingleTap\_Ridge}: 78.05\% Top-1, 90.70\% Top-5, $\text{KL}=1.0341$, vs.\ \texttt{Half18L\_ShuffledControl} at 0.62\% Top-1, $\text{KL}=13.3565$). The study did not time the 1K--8K uncached forward pass of the single-tap arms, so we make no joint quality-and-latency dominance claim.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{True early-exit Flash SDPA 1K--8K prefill speedup and 3-tap negative control (A100-40GB, 160.5~s, 11,881-tok shaft, zero training). Single-tap Ridge delivers $1.82\times\text{--}1.87\times$ real speedup at 75\% skip and $1.41\times\text{--}1.44\times$ at 50\% skip while beating \texttt{Small-1.7B Alone} by $+12.3\text{ to }+13.4\text{ pp}$ Top-1 and $-50\text{ to }-54\%$ KL.}
+\caption{Early-exit Flash SDPA 1K--8K uncached forward time and single-tap vs.\ 3-tap comparison (A100-40GB, 160.5~s, 11,881-tok shaft, KV cache disabled, zero training). Uncached 1K--8K forward times belong to the 3-tap arms actually timed (62.19\% and 55.70\% Top-1, below \texttt{Small\_1.7B\_Alone} 64.69\%); single-tap arms reached 78.05\% and 76.95\% Top-1 ($+13.36$ / $+12.26\text{ pp}$ vs.\ Small Alone), and their 1K--8K passes were unmeasured.}
 \label{tab:prefill_early_exit}
 \small
 \begin{fittable}
 \begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
-Arm (Early-Exit 1K--8K) & Skip & Top-1 & Top-5 & KL & 1K ms & 2K ms & 4K ms & 8K ms (Speedup) \\
+Arm (Early-Exit 1K--8K Uncached Fwd) & Skip & Top-1 & Top-5 & KL & 1K ms & 2K ms & 4K ms & 8K ms (Ratio) \\
 \midrule
 Exact \texttt{Qwen3-8B} (36L) & 0\% & 100.0\% & 100.0\% & 0.0000 & 98.62 & 183.95 & 363.35 & 765.61 ($1.00\times$) \\
 \texttt{Small\_1.7B\_Alone} & 100\% & 64.69\% & 89.53\% & 2.2699 & --- & --- & --- & baseline small \\
 \midrule
-\textbf{\texttt{Half18L\_SingleTap\_Ridge}} & \textbf{50\%} & \textbf{78.05\%} & \textbf{90.70\%} & \textbf{1.0341} & 68.99 & 129.79 & 257.88 & \textbf{533.22 ($1.44\times$)} \\
-\texttt{Half18L\_3Tap\_Ridge} & 50\% & 55.70\% & 72.19\% & 3.2604 & \multicolumn{4}{c}{Negative control: $-22.35\text{ pp}$ vs.\ 1-Tap} \\
+\textbf{\texttt{Half18L\_SingleTap\_Ridge}} & \textbf{50\%} & \textbf{78.05\%} & \textbf{90.70\%} & \textbf{1.0341} & unmeasured & unmeasured & unmeasured & unmeasured \\
+\texttt{Half18L\_3Tap\_Ridge} & 50\% & 55.70\% & 72.19\% & 3.2604 & 68.99 & 129.79 & 257.88 & 533.22 ($1.44\times$) \\
 \texttt{Half18L\_ShuffledControl} & 50\% & 0.62\% & 3.83\% & 13.3565 & \multicolumn{4}{c}{Causal collapse (cos $-0.0158$)} \\
 \midrule
-\textbf{\texttt{Deep27L\_SingleTap\_Ridge}} & \textbf{75\%} & \textbf{76.95\%} & \textbf{90.55\%} & \textbf{1.1252} & \textbf{54.19} & \textbf{99.17} & \textbf{199.09} & \textbf{408.84 ($1.87\times$)} \\
-\texttt{Deep27L\_3Tap\_Ridge} & 75\% & 62.19\% & 75.16\% & 2.9937 & \multicolumn{4}{c}{Negative control: $-14.76\text{ pp}$ vs.\ 1-Tap} \\
+\textbf{\texttt{Deep27L\_SingleTap\_Ridge}} & \textbf{75\%} & \textbf{76.95\%} & \textbf{90.55\%} & \textbf{1.1252} & unmeasured & unmeasured & unmeasured & unmeasured \\
+\texttt{Deep27L\_3Tap\_Ridge} & 75\% & 62.19\% & 75.16\% & 2.9937 & \textbf{54.19} & \textbf{99.17} & \textbf{199.09} & \textbf{408.84 ($1.87\times$)} \\
 \bottomrule
 \end{tabular}
 \end{fittable}
@@ -499,9 +506,9 @@ on the first generated token immediately after prefill, \texttt{Chimera\_Deep27L
 However, once the chimera feeds its own generated tokens back through a prompt-only shaft, distribution shift compounds across decode steps and held-out Pass@1 collapses to 0.0\% (0/40) (sequence overlap 0.4\%--8.0\%).
 
 Directly testing this exposure-bias diagnosis by fitting the closed-form shaft over combined prompt + completion trajectories (15,287 tokens, A100-40GB, 1,102.77~s, zero backpropagation) with linear (\texttt{CompLin}) and RMS-norm-stabilized (\texttt{CompNorm}) handoffs cures the collapse (Table~\ref{tab:chimera_completion_norm}):
-without a single gradient step, unconstrained 48-step task Pass@1 jumps from 0.0\% $\to$ 30.0\% (12/40) across 25\%, 50\%, and 75\% Big layers skipped ($+30.0\text{ pp}$ vs.\ 0.0\% shuffled control, 72.5\% 1st-token match, 49.7\% sequence overlap at 50\% skip).
-RMS-norm clamping boosts deep handoffs (\texttt{Deep27L} overlap $14.1\% \to 34.5\%$, \texttt{Half18L} pass $27.5\% \to 30.0\%$) yet over-clamps shallow layers (\texttt{Early9L\_CompNorm} 0.0\% vs.\ \texttt{Early9L\_CompLin} 30.0\%).
-Honestly noting that 30.0\% (12/40) still trails \texttt{Exact\_Big\_8B\_Ceiling} (37.5\%, 15/40) by $-7.5\text{ pp}$ confirms that exact quality parity favors pairing the shaft with lossless speculative verification.
+without a single gradient step, at 50\% skip linear completion fitting (\texttt{Half18L\_CompLin}) reached 11/40 (27.5\%) Pass@1 and 49.7\% sequence overlap (60.0\% 1st-token match), while normalized fitting (\texttt{Half18L\_CompNorm}) reached 12/40 (30.0\%) Pass@1 and 36.2\% overlap (versus 0/40 for \texttt{ShuffledShaft\_Control\_18L}).
+The 72.5\% 1st-token match belongs to linear 25\% skip (\texttt{Early9L\_CompLin}, 12/40, 31.4\% overlap) and linear 75\% skip (\texttt{Deep27L\_CompLin}, 12/40, 14.1\% overlap); RMS-norm clamping boosts deep overlap (\texttt{Deep27L\_CompNorm} $14.1\% \to 34.5\%$, 12/40) yet over-clamps shallow layers (\texttt{Early9L\_CompNorm} 0/40).
+Honestly noting that 12/40 (30.0\%) still trails \texttt{Exact\_Big\_8B\_Ceiling} (15/40 = 37.5\%) by $-7.5\text{ pp}$ confirms that exact quality parity favors pairing the shaft with lossless speculative verification.
 
 \begin{table}[t]
 \centering
@@ -527,7 +534,7 @@ Arm (Prompt-Only Shaft Rollout) & Big Skip & Task Pass@1 & 1st-Tok Match Big & S
 
 \begin{table}[t]
 \centering
-\caption{Completion-trajectory shaft fitting + RMS-norm stabilization (A100-40GB, 1,102.77~s, 15,287 shaft tokens, zero backprop, 40-task unconstrained 48-token rollouts). Cures the 0.0\% exposure-bias collapse to 30.0\% (12/40) across 25\%, 50\%, and 75\% Big skip ($+30.0\text{ pp}$ vs.\ 0.0\% shuffled; 49.7\% seq overlap at 50\% skip), honestly trailing Exact Big (37.5\%) by $-7.5\text{ pp}$.}
+\caption{Completion-trajectory shaft fitting + RMS-norm stabilization (A100-40GB, 1,102.77~s, 15,287 shaft tokens, zero backprop, 40-task unconstrained 48-token rollouts). At 50\% skip, linear fitting reaches 11/40 (27.5\%) and 49.7\% overlap, while normalized fitting reaches 12/40 (30.0\%) and 36.2\% overlap (vs.\ 0/40 shuffled and 15/40 = 37.5\% Exact Big); 72.5\% 1st-token match occurs at linear 25\% and 75\% skip.}
 \label{tab:chimera_completion_norm}
 \small
 \begin{fittable}
@@ -550,19 +557,19 @@ Arm (Completion-Calibrated Shaft) & Big Skip & Task Pass@1 & 1st-Tok Match Big &
 \end{fittable}
 \end{table}
 
-\subsection{Bidirectional Intersecting-Weight Distillation}
+\subsection{Bidirectional Joint-Score Row Distillation}
 \label{sec:bidir_distill}
 
-Extending our intersecting-circuit principle from sparse MoE routing down to dense row-level weights (A100-40GB, 967.57~s), we compute per-row gradient sensitivities independently for Forward generation ($X \to Y$, $S_{\text{fwd}}$) and Reverse prompt reconstruction ($Y \to X$, $S_{\text{rev}}$) on \texttt{Qwen3-1.7B} and restrict gradient updates strictly to a 12\% row budget ($41{,}288 / 344{,}064$ rows) (Table~\ref{tab:bidir_distill}):
+Extending circuit-aware selection from sparse MoE routing down to dense row-level weights (A100-40GB, 967.57~s), we compute per-row gradient sensitivities for Forward generation ($X \to Y$, $S_{\text{fwd}}$) and Reverse prompt reconstruction ($Y \to X$, $S_{\text{rev}}$) on \texttt{Qwen3-1.7B}, normalize both sensitivities within each tensor, and select the top 12\% of rows ($41{,}288 / 344{,}064$) by the geometric mean of the two normalized scores (Table~\ref{tab:bidir_distill}):
 \begin{itemize}
- \item \emph{Distinct Bidirectional Core (22.9\% Jaccard Overlap):} Forward and Reverse row sensitivities correlate moderately ($\text{corr} = 0.4055$) with a top-12\% Jaccard overlap of 0.2294 (22.9\%), confirming that $S_{\text{fwd}} \cap S_{\text{rev}}$ isolates a specialized bidirectional sub-circuit distinct from both random rows and purely forward-sensitive rows.
- \item \emph{$8.21\times$ Reverse Perplexity Drop Without Sacrificing Forward Quality:} Training only the 12\% $S_{\text{fwd}} \cap S_{\text{rev}}$ intersection under a bidirectional objective (\texttt{Arm4\_Intersection\_Mask\_Bidir}) slashes Forward NLL from $0.6594 \to \mathbf{0.1665}$---beating the 12\% Random Mask (\texttt{Arm1}, 0.1936) and closely matching Forward-Only tuning (\texttt{Arm2}, 0.1619)---while collapsing Reverse prompt-reconstruction NLL from $2.9431 \to \mathbf{0.8381}$ ($8.21\times$ perplexity drop vs.\ Base; $6.90\times$ perplexity drop vs.\ Forward-Only 2.7697).
- \item \textbf{Zero Catastrophic Forgetting:} Rather than drifting away from general capabilities, \texttt{Arm4} improves general retention NLL from $1.9172 \to \mathbf{1.6424}$ ($-0.2748$) while preserving exact held-out task pass at 46.88\% (15/32) across all five arms. Training Forward-Only on the identical 12\% intersection (\texttt{Arm3}) leaves Reverse NLL near baseline (2.7277), proving that both the intersecting mask and the bidirectional objective are jointly required.
+ \item \emph{Selection Rule vs.\ Literal Overlap Diagnostic:} Selection uses top rows by geometric-mean joint score ($41{,}288$ rows). As a separate overlap diagnostic, forward and reverse sensitivities correlate moderately ($\text{corr} = 0.4055$), and the independently ranked top-12\% sets have a Jaccard index of 0.2294 (corresponding to 15,406--15,411 literally shared rows; a literal set intersection cannot yield the 41,288 trained rows).
+ \item \emph{$8.21\times$ Reverse Perplexity Ratio Without Sacrificing Forward Quality:} Training the 41,288 top rows by joint score under a bidirectional objective (\texttt{Arm4\_JointScore\_Mask\_Bidir}) cuts Forward NLL from 0.6594 to 0.1665---beating the 12\% Random Forward-Only arm (\texttt{Arm1}, 0.1936) and approaching Forward-Only (\texttt{Arm2}, 0.1619)---while reducing Reverse prompt-reconstruction NLL from 2.9431 to 0.8381 ($8.21\times$ perplexity ratio vs.\ Base; $6.90\times$ vs.\ Forward-Only 2.7697). This 12\% panel does not include a matched 12\% random bidirectional arm.
+ \item \textbf{Retention and Task Totals:} \texttt{Arm4} lowered general retention NLL from 1.9172 to 1.6424 ($-0.2748$), and all five arms passed 15/32 tasks (46.88\%; equal totals do not establish identical per-task outcomes). Training Forward-Only on the same 12\% joint-score mask (\texttt{Arm3}) left Reverse NLL near baseline (2.7277), indicating that the bidirectional objective drives the reverse-reconstruction drop.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Bidirectional intersecting-weight distillation (A100-40GB, 967.57~s, 12\% row budget $= 41{,}288/344{,}064$ rows, $S_{\text{fwd}}$ vs.\ $S_{\text{rev}}$ $\text{corr}=0.4055$, top-12\% Jaccard $= 0.2294$). Tuning only the 12\% bidirectional intersection beats 12\% Random on Forward NLL (0.1665 vs.\ 0.1936), slashes Reverse NLL to 0.8381 ($8.21\times$ PPL drop vs.\ Base; $6.90\times$ vs.\ Forward-Only), and improves retention NLL ($1.9172 \to 1.6424$) with zero task regression.}
+\caption{Bidirectional joint-score row distillation (A100-40GB, 967.57~s, 12\% row budget $= 41{,}288/344{,}064$ top rows by geometric-mean joint score; separate overlap diagnostic: $S_{\text{fwd}}$ vs.\ $S_{\text{rev}}$ $\text{corr}=0.4055$, independent top-12\% Jaccard $= 0.2294$). Tuning the 12\% joint-score rows under a bidirectional objective yields $8.21\times$ reverse PPL ratio vs.\ Base ($6.90\times$ vs.\ Forward-Only) and lowers retention NLL ($1.9172 \to 1.6424$); all five arms passed 15/32 tasks (no matched 12\% random bidirectional arm in this panel).}
 \label{tab:bidir_distill}
 \small
 \begin{fittable}
@@ -573,31 +580,31 @@ Arm (12\% Row Budget) & Eval Fwd NLL & Eval Rev NLL & Task Pass & Retention NLL 
 \texttt{Arm0\_Base\_Small} & 0.6594 & 2.9431 & 46.88\% (15/32) & 1.9172 ($+0.0000$) & 80.24 \\
 \texttt{Arm1\_Random\_Mask\_FwdTrain} & 0.1936 & 2.8108 & 46.88\% (15/32) & 1.5315 ($-0.3857$) & 105.63 \\
 \texttt{Arm2\_ForwardOnly\_Mask\_Fwd} & \textbf{0.1619} & 2.7697 & 46.88\% (15/32) & 1.4690 ($-0.4482$) & 105.54 \\
-\texttt{Arm3\_Intersection\_Mask\_Fwd} & 0.1652 & 2.7277 & 46.88\% (15/32) & 1.4922 ($-0.4250$) & 104.93 \\
-\textbf{\texttt{Arm4\_Intersection\_Mask\_Bidir}} & \textbf{0.1665} & \textbf{0.8381} & \textbf{46.88\% (15/32)} & \textbf{1.6424 ($-0.2748$)} & 128.81 \\
+\texttt{Arm3\_JointScore\_Mask\_Fwd} & 0.1652 & 2.7277 & 46.88\% (15/32) & 1.4922 ($-0.4250$) & 104.93 \\
+\textbf{\texttt{Arm4\_JointScore\_Mask\_Bidir}} & \textbf{0.1665} & \textbf{0.8381} & \textbf{46.88\% (15/32)} & \textbf{1.6424 ($-0.2748$)} & 128.81 \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\paragraph{Sparsity-Floor Ablation (A100-40GB, 1,099.92~s, 2\% vs.\ 5\% Row Budgets).}
-To map the lower capacity floor beneath the 12\% sweet spot, we shrink the intersecting update mask down to 2\% of rows across $n=48$ verified training pairs and compare against 5\% Random Bidirectional and 5\% Forward-Only baselines (Table~\ref{tab:bidir_sparsity_floor}):
-\texttt{Arm3\_Intersect\_2pct\_Bidir} cuts Forward NLL from $0.6004 \to \mathbf{0.5029}$ (beating 5\% Random Bidirectional at 0.5146 with $2.5\times$ fewer parameters) and slashes Reverse NLL from $2.9314 \to \mathbf{2.3549}$ (beating 5\% Forward-Only at 2.9042 with $2.5\times$ fewer parameters) while preserving 46.88\% (15/32) task pass, yet incurs mild retention drift ($1.9172 \to 2.0306$, $+0.1134$), cleanly bounding the operating frontier between 2\% and 12\%.
+\paragraph{Tested Lower-Budget Ablation (A100-40GB, 1,099.92~s, 2\% vs.\ 5\% Row Budgets).}
+To test a smaller budget beneath 12\%, we reduced the joint-score update mask to a tested 2\% row fraction (not a demonstrated lower limit) across $n=48$ verified training pairs and compared against 5\% Random Bidirectional and 5\% Forward-Only baselines ($2.5\times$ row-fraction ratio, not necessarily parameter counts; Table~\ref{tab:bidir_sparsity_floor}):
+\texttt{Arm3\_JointScore\_2pct\_Bidir} reduced Forward NLL from 0.6004 to 0.5029 (beating 5\% Random Bidirectional at 0.5146), while its Reverse NLL (2.3549) trailed 5\% Random Bidirectional (2.2636) though remaining lower than 5\% Forward-Only (2.9042). All four arms passed 15/32 tasks (46.88\%), and 2\% joint-score tuning incurred mild retention drift ($1.9172 \to 2.0306$, $+0.1134$).
 
 \begin{table}[t]
 \centering
-\caption{Bidirectional intersecting-weight sparsity-floor ablation (A100-40GB, 1,099.92~s, $n=48$ verified training pairs). Tuning 2\% intersecting weights beats 5\% Random Bidir on Forward NLL (0.5029 vs.\ 0.5146) and 5\% Forward-Only on Reverse NLL (2.3549 vs.\ 2.9042) at $2.5\times$ fewer tuned rows, mapping the 2\% lower floor beneath the 12\% zero-forgetting sweet spot.}
+\caption{Tested lower-budget ablation for bidirectional joint-score row distillation (A100-40GB, 1,099.92~s, $n=48$ verified training pairs; 2\% vs.\ 5\% row fractions, $2.5\times$ row ratio). The 2\% joint-score arm beats 5\% Random Bidir on Forward NLL (0.5029 vs.\ 0.5146) while trailing it on Reverse NLL (2.3549 vs.\ 2.2636, still below 5\% Forward-Only 2.9042); all four arms passed 15/32 tasks.}
 \label{tab:bidir_sparsity_floor}
 \small
 \begin{fittable}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
-Arm (2\% vs.\ 5\% Budget) & Eval Fwd NLL & Eval Rev NLL & Task Pass & Retention NLL (Drift) & Wall (s) \\
+Arm (2\% vs.\ 5\% Row Budget) & Eval Fwd NLL & Eval Rev NLL & Task Pass & Retention NLL (Drift) & Wall (s) \\
 \midrule
 \texttt{Arm0\_Base\_Small} & 0.6004 & 2.9314 & 46.88\% (15/32) & 1.9172 ($+0.0000$) & 82.77 \\
 \texttt{Arm1\_Random\_5pct\_Bidir} (5\%) & 0.5146 & \textbf{2.2636} & 46.88\% (15/32) & 1.9411 ($+0.0239$) & 199.47 \\
 \texttt{Arm2\_FwdOnly\_5pct\_Fwd} (5\%) & \textbf{0.4815} & 2.9042 & 46.88\% (15/32) & 2.0303 ($+0.1131$) & 144.47 \\
-\textbf{\texttt{Arm3\_Intersect\_2pct\_Bidir} (2\%)} & \textbf{0.5029} & \textbf{2.3549} & \textbf{46.88\% (15/32)} & 2.0306 ($+0.1134$) & 200.17 \\
+\textbf{\texttt{Arm3\_JointScore\_2pct\_Bidir} (2\%)} & \textbf{0.5029} & 2.3549 & \textbf{46.88\% (15/32)} & 2.0306 ($+0.1134$) & 200.17 \\
 \bottomrule
 \end{tabular}
 \end{fittable}
@@ -606,7 +613,7 @@ Arm (2\% vs.\ 5\% Budget) & Eval Fwd NLL & Eval Rev NLL & Task Pass & Retention 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/fig2_autotrans_pareto_porting.pdf}
-\caption{Cross-scale mechanical coupling between \texttt{Qwen3-0.6B} and \texttt{Qwen3-8B}: (a) mid-sentence Automatic Transmission compute--fidelity frontier reaching 100.0\% exact Top-1 agreement at 54.2\% 8B calls saved ($H > 0.50$, $+10.97\text{ pp}$ above a 50\% random gate) and $1.136\times$ eager Python speedup at $\text{margin} < 0.50$; (b) Zero-Big-Training Upgrade Porting via Plato's Key Shaft cuts frozen 8B held-out perplexity by $-55.4\%$ ($76.82 \to 34.27$) with zero 8B gradients vs.\ 77.01 for a norm-matched shuffled shaft.}
+\caption{Cross-scale mechanical coupling between \texttt{Qwen3-0.6B} and \texttt{Qwen3-8B}: (a) teacher-forced mid-sentence Automatic Transmission frontier over 465 positions reaching 100.0\% exact Top-1 agreement at 252/465 (54.19\%) 8B calls saved ($H > 0.50$, $+10.97\text{ pp}$ above a 50\% random gate) and 96.77\% at 70.32\% teacher-forced skip ($m < 0.50$), with the separate 4-prompt live autoregressive margin test ($m < 0.50$: 75.0\% live skip, $1.136\times$ token-rate ratio $66.20/58.29$~tok/s, 41.02\% cumulative token match) annotated separately; (b) Zero-Big-Training Upgrade Porting via Plato's Key Shaft lowers frozen 8B held-out perplexity by $-55.4\%$ vs.\ untreated ($76.82 \to 34.27$; $-55.5\%$ vs.\ 77.01 norm-matched shuffled shaft) with zero 8B gradients.}
 \label{fig:autotrans_porting}
 \end{figure}
 
@@ -617,14 +624,14 @@ Beyond single-layer activation transfer, we directly test whether an adaptation 
 Using disjoint prose calibration, Plato's Key Shaft aligns the 0.6B and 8B hidden manifolds at forward cosine 1.0000 and reverse cosine 0.9999.
 We fine-tune only \texttt{Qwen3-0.6B} (\texttt{Arm2\_Small\_06B\_Finetuned\_Gear}, reducing Small eval task NLL $4.7651 \to 0.3044$, PPL $117.34 \to 1.36$, and reaching 100.00\% schema compliance) and port its update across the frozen shaft into unmodified \texttt{Qwen3-8B} under two operators plus a norm-matched shuffled-shaft control (Table~\ref{tab:upgrade_porting}):
 \begin{itemize}
- \item \emph{LMHead Weight Teleport (\texttt{Arm4}, $\alpha=2.0$):} Porting the Small output-head delta directly across the shaft slashes frozen Big~8B held-out task NLL from $4.3414 \to 3.5342$ and perplexity from $76.82 \to 34.27$ ($-55.4\%$) with zero 8B training, separating cleanly from \texttt{Arm3\_Big\_8B\_Shuffled\_Shaft\_Control} (4.3439 NLL / 77.01 PPL).
- \item \emph{Coupled Gearbox ($\beta_h=1.0, \beta_{\text{lm}}=1.0$, \texttt{Arm5}):} Coupling hidden-state and head transport cuts frozen Big~8B eval perplexity to 48.04 ($-37.5\%$, NLL 3.8720) while simultaneously improving general retention NLL from $4.5139 \to 4.4637$ ($-0.0502$, zero catastrophic forgetting).
- \item \textbf{Honest Scope Boundary:} On this zero-baseline protocol, discrete greedy \texttt{Exact Match} (0.00\%) and \texttt{Schema Format} (0.00\%) remain at zero on frozen Big~8B under \texttt{Arm4} and \texttt{Arm5} (while \texttt{Arm6} at $\beta_h=\beta_{\text{lm}}=1.5$ over-steers Big~8B to 149.22 PPL), confirming that zero-Big-training porting sharply reshapes the target output distribution ($-55.4\%$ PPL) before crossing the multi-token discrete formatting threshold.
+ \item \emph{LMHead Weight Teleport (\texttt{Arm4}, $\alpha=2.0$):} Porting the Small output-head delta directly across the shaft lowers frozen Big~8B held-out task NLL from $4.3414 \to 3.5342$ and perplexity from $76.82 \to 34.27$ ($-55.4\%$ vs.\ untreated; $-55.5\%$ vs.\ \texttt{Arm3\_Big\_8B\_Shuffled\_Shaft\_Control} at 4.3439 NLL / 77.01 PPL) with zero 8B training.
+ \item \emph{Coupled Gearbox ($\beta_h=1.0, \beta_{\text{lm}}=1.0$, \texttt{Arm5}):} Coupling hidden-state and head transport cuts frozen Big~8B eval perplexity to 48.04 ($-37.5\%$, NLL 3.8720) while simultaneously lowering general retention NLL from $4.5139 \to 4.4637$ ($-0.0502$).
+ \item \textbf{Honest Scope Boundary:} On this zero-baseline protocol, perplexity reduction does not establish exact schema emission: discrete greedy \texttt{Exact Match} (0.00\%) and \texttt{Schema Format} (0.00\%) remain at zero on frozen Big~8B under \texttt{Arm4} and \texttt{Arm5} (while \texttt{Arm6} at $\beta_h=\beta_{\text{lm}}=1.5$ over-steers Big~8B to 149.22 PPL).
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Zero-Big-Training Upgrade Porting (A100-40GB, 996.03~s, \texttt{Qwen3-0.6B} gear $\to$ Plato's Key Shaft [Fwd cos $= 1.0$, Rev cos $= 0.9999$] $\to$ frozen \texttt{Qwen3-8B}). LMHead weight teleport cuts Big~8B PPL by $-55.4\%$ vs.\ 77.01 shuffled control; Coupled Gearbox 1.0 cuts PPL to 48.04 while improving general retention NLL ($4.5139 \to 4.4637$).}
+\caption{Zero-Big-Training Upgrade Porting (A100-40GB, 996.03~s, \texttt{Qwen3-0.6B} gear $\to$ Plato's Key Shaft [Fwd cos $= 1.0$, Rev cos $= 0.9999$] $\to$ frozen \texttt{Qwen3-8B}). LMHead weight teleport cuts Big~8B PPL by $-55.4\%$ vs.\ untreated ($-55.5\%$ vs.\ 77.01 shuffled control) while greedy schema emission remains 0.00\%; Coupled Gearbox 1.0 cuts PPL to 48.04 and lowers retention NLL ($4.5139 \to 4.4637$).}
 \label{tab:upgrade_porting}
 \small
 \begin{fittable}
@@ -648,14 +655,14 @@ Arm (\texttt{Qwen3-0.6B} $\to$ \texttt{Qwen3-8B} Porting) & Eval NLL & Eval PPL 
 \label{sec:autotrans}
 
 Because most generated tokens are low-entropy syntactic boilerplate, running every decode step through the largest model wastes compute.
-On an NVIDIA RTX~PRO~6000 Blackwell GPU (70.42~s, 465 eval tokens), we evaluate an \textbf{Automatic Transmission} entropy/margin clutch coupling \texttt{Qwen3-0.6B} (low gear) and \texttt{Qwen3-8B} (high gear) mid-sentence: the 0.6B model handles confident tokens directly and engages 8B only when 0.6B next-token entropy $H$ exceeds a threshold or top-1/top-2 probability margin falls below a threshold (Table~\ref{tab:auto_trans}).
-At $H > 0.50$ (\texttt{Arm3\_AutoTrans\_Entropy050}), Automatic Transmission achieves 100.0\% exact Top-1 agreement with always-on Big~8B (100.0\% Small-gear exact, PPL 3.67 vs.\ 3.59 Big-only) while saving 54.19\% of Big~8B calls (45.81\% Big calls), cleanly beating a matched 50\% random gate (\texttt{Arm2}: 4.33 PPL, 89.03\% agreement).
-Sweeping the margin clutch traces a crisp compute-fidelity frontier: \texttt{margin $< 0.80$} (\texttt{Arm7}) preserves 99.78\% Top-1 agreement while saving 58.49\% of Big calls (3.71 PPL), and \texttt{margin $< 0.50$} (\texttt{Arm6}) retains 96.77\% agreement while saving 70.32\% of Big calls (3.98 PPL).
-In a live lazy-prefill autoregressive speed test at \texttt{margin $< 0.50$} (4 prompts, 256 generated tokens, eager Python), Automatic Transmission already achieves a $1.136\times$ wall-clock speedup over standalone 8B (66.2 vs.\ 58.29~tok/s at 25.0\% Big shift rate), while honestly disclosing that unconstrained greedy cumulative token match drops to 41.02\% at this aggressive 70\%-skip setting once a single early token diverges.
+On an NVIDIA RTX~PRO~6000 Blackwell GPU (70.42~s, 465 teacher-forced evaluation positions), we evaluate an \textbf{Automatic Transmission} entropy/margin clutch coupling \texttt{Qwen3-0.6B} (low gear) and \texttt{Qwen3-8B} (high gear) mid-sentence: the 0.6B model handles confident tokens directly and engages 8B only when 0.6B next-token entropy $H$ exceeds a threshold or top-1/top-2 probability margin falls below a threshold (Table~\ref{tab:auto_trans}).
+In 465 teacher-forced positions, the entropy gate at $H > 0.50$ (\texttt{Arm3\_AutoTrans\_Entropy050}) skipped 252/465 large-model calls (54.19\% saved; 45.81\% Big calls) and preserved all Top-1 decisions (100.0\% agreement, PPL 3.6723 vs.\ 3.5917 Big-only), cleanly beating a matched 50\% random gate (\texttt{Arm2}: 4.3252 PPL, 89.03\% agreement).
+Sweeping the teacher-forced margin clutch reaches 99.78\% Top-1 agreement at \texttt{margin $< 0.80$} (58.49\% saved, 3.7118 PPL) and 96.77\% at \texttt{margin $< 0.50$} (70.32\% teacher-forced calls saved, 3.9776 PPL).
+In a separate 4-prompt live autoregressive margin test at \texttt{margin $< 0.50$} (256 generated tokens, eager Python), the clutch used the large model on 25.0\% of positions (75.0\% live skip rate), yielded a $1.136\times$ token-rate ratio over standalone 8B ($66.20 / 58.29$~tok/s), and matched 41.02\% of tokens cumulatively once early divergence occurred.
 
 \begin{table}[t]
 \centering
-\caption{Automatic Transmission mid-sentence entropy and margin clutch (RTX~PRO~6000 Blackwell, 70.42~s, 465 eval tokens, \texttt{Qwen3-0.6B} $\leftrightarrow$ \texttt{Qwen3-8B}). Shifting up to 8B strictly on uncertain tokens reaches 100.0\% exact Top-1 agreement while saving 54.19\% of Big calls ($H > 0.50$), beating a 50\% random gate by $+10.97\text{ pp}$ agreement and $-0.65$ PPL. Live eager-Python lazy prefill at $\text{margin} < 0.50$ hits $1.136\times$ speedup (66.2 vs.\ 58.29~tok/s).}
+\caption{Teacher-forced Automatic Transmission entropy and margin clutch over 465 positions (RTX~PRO~6000 Blackwell, 70.42~s, \texttt{Qwen3-0.6B} $\leftrightarrow$ \texttt{Qwen3-8B}). At $H > 0.50$, the gate skips 252/465 Big calls (54.19\%) at 100.0\% exact Top-1 agreement ($+10.97\text{ pp}$ vs.\ 50\% random gate). A separate 4-prompt live autoregressive test at $\text{margin} < 0.50$ used 8B on 25.0\% of positions (75.0\% live skip), gave a $1.136\times$ token-rate ratio ($66.20/58.29$~tok/s), and matched 41.02\% of tokens.}
 \label{tab:auto_trans}
 \small
 \begin{fittable}
@@ -676,6 +683,136 @@ Arm (\texttt{0.6B} $\leftrightarrow$ \texttt{8B} Clutch) & Eval NLL & Eval PPL &
 \end{fittable}
 \end{table}
 
+\subsection{Scaling Automatic Transmission and Cross-Architecture Alignment to 35B Hybrid MoE}
+\label{sec:autotrans_35b}
+
+To verify whether Representation Gearboxes and mid-sentence Automatic Transmission scale from dense 8B targets to a frontier hybrid Mixture-of-Experts architecture, we couple dense 28-layer \texttt{Qwen3-1.7B} ($d=2048$) with frozen 40-layer \texttt{Qwen4-35B-A3B} (30 linear-recurrent GDN + 10 sparse-attention QSA layers, 256 experts, $d=2048$, strictly 0 Big gradient steps) simultaneously resident on an NVIDIA RTX~PRO~6000 Blackwell (96~GB, 68.49~GiB VRAM, 2,379~s wall time; Table~\ref{tab:auto_trans_35b}).
+
+First, fitting orthogonal Stiefel shafts across 2,949 character-aligned disjoint prose tokens reveals nearly identical cross-architecture alignment across both hybrid layer families: 10 QSA layers align at mean Stiefel $\cos=0.8915$ ($\text{CKA}=0.7986$) and 10 matched GDN layers align at mean Stiefel $\cos=0.8921$ ($\text{CKA}=0.7931$); maximum reported orthogonality errors were $1.510\times 10^{-12}$ (GDN) and $1.525\times 10^{-12}$ (QSA).
+Confirming our earlier stability contrast at 35B scale, unconstrained Ridge transfer again suffers severe spectral blowup ($\sigma_{\max} = 1.941$ QSA / $1.706$ GDN), degrading held-out task perplexity from $49.80 \to 87.88$ (linear) / $72.83$ (spherical) and WikiText-2 retention ($1.1513 \to 1.5627$).
+By contrast, unit-norm \texttt{Stiefel\_GDN\_10L\_Spherical} ($\|Q\|_2 = 1.0000$) maintains retention ($1.1491$) and edges out both frozen 35B baseline ($48.62$ vs.\ $49.80$ PPL) and random-orthogonal placebo ($50.62$ PPL), while honestly noting that intermediate-only porting leaves discrete 35B schema formatting at 0\% without coupled output-head transport.
+
+Second, live mid-sentence Automatic Transmission with GDN-safe lazy incremental KV catch-up was evaluated across 36 verifiable held-out prompts (12 Python unit-test Code, 12 multi-step Math, 12 Prose/QA; Table~\ref{tab:auto_trans_35b}). The large model recorded zero tokenizer resynchronizations, while the small model recorded eight at threshold 0.50 and two at 0.80 (40 across all nine arms):
+\begin{itemize}
+ \item \emph{Teacher-Forced 35B Frontier (2,181 shared-span tokens):} Shifting up at $H > 0.10$ reaches 99.08\% exact Top-1 agreement with always-on 35B while saving 55.80\% of 35B calls (2.412 vs.\ 2.205 PPL); $H > 0.50$ preserves 97.39\% Top-1 while saving 69.33\% of 35B calls---beating a matched random clutch (86.81\% Top-1) by $+10.58\text{ pp}$ (and $\text{margin} < 0.80$ preserves 97.52\% at 68.91\% saved).
+ \item \emph{Live Autoregressive Ratios and Domain Totals:} Under live greedy generation at $H > 0.80$, the policy produced 1,659 tokens in 35.75~s versus 1,309 tokens in 113.20~s for always-on 35B: the reported token-rate ratio is $4.014\times$ (46.40 vs.\ 11.56~tok/s), while the elapsed-time ratio is $3.166\times$ ($113.20/35.75$). It used 143 large-model calls out of 1,659 positions (saving 91.38\%) and passed 27/36 tasks versus 32/36 for always-on 35B, matching domain pass totals on Code (9/12) and Prose (12/12) while Math fell from 11/12 to 6/12 (only 15/36 completions matched always-on 35B exactly; the matched random clutch scored 18/36, $+25.00\text{ pp}$ below). At $H > 0.50$, the policy passed 27/36 (7/12 Code, 8/12 Math, 12/12 Prose; $+27.78\text{ pp}$ vs.\ random 17/36), saving 85.13\% of 35B calls with a $3.111\times$ token-rate ratio (35.96~tok/s) and $2.631\times$ elapsed-time ratio.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Scaling Automatic Transmission and cross-architecture Stiefel alignment to frozen 35B hybrid MoE (\texttt{Qwen3-1.7B} $\leftrightarrow$ \texttt{Qwen4-35B-A3B}, RTX~PRO~6000 Blackwell 96~GB, 0 Big gradient steps). Live autoregressive evaluation spans 36 verifiable Code/Math/Prose tasks; the large model recorded zero tokenizer resynchronizations while the small model recorded eight at $H>0.50$ and two at $H>0.80$ (40 across all nine arms).}
+\label{tab:auto_trans_35b}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Arm (\texttt{1.7B} $\leftrightarrow$ Frozen \texttt{35B-A3B}) & Overall / PPL & Code (/12) & Math (/12) & Prose (/12) & 35B Saved & Tok/s (Ratio vs.\ 35B) & Time Ratio & Control / Parity Note \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{Part 2A: Teacher-Forced Frontier (2,181 Shared-Span Tokens across 36 Held-Out Sequences)}} \\
+\texttt{Arm0\_Big\_35B\_Always} & 2.205 PPL & \multicolumn{3}{c}{100.00\% Top-1 agree} & 0.00\% & --- & --- & Reference ceiling \\
+\texttt{Arm1\_Small\_1.7B\_Always} & 3.648 PPL & \multicolumn{3}{c}{81.11\% Top-1 agree} & 100.00\% & --- & --- & Small baseline \\
+\textbf{\texttt{AutoTrans\_Entropy\_H050}} & \textbf{2.666 PPL} & \multicolumn{3}{c}{\textbf{97.39\% Top-1 agree}} & \textbf{69.33\%} & --- & --- & \textbf{$+10.58\text{ pp}$ vs.\ Random (86.8\%)} \\
+\textbf{\texttt{AutoTrans\_Margin\_M080}} & \textbf{2.667 PPL} & \multicolumn{3}{c}{\textbf{97.52\% Top-1 agree}} & \textbf{68.91\%} & --- & --- & \texttt{H010}: 99.08\% @ 55.8\% saved \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{Part 2B: Live Mid-Sentence Autoregressive Shifting (36 Verifiable Tasks, Deterministic Greedy)}} \\
+\texttt{Live\_Big\_35B\_Always} & \textbf{32/36 (88.9\%)} & \textbf{9/12} & \textbf{11/12} & \textbf{12/12} & 0.00\% & 11.56 ($1.000\times$) & $1.000\times$ & Always-on 35B (1,309 tok, 113.2~s) \\
+\texttt{Live\_Small\_1.7B\_Always} & 15/36 (41.7\%) & 3/12 & 1/12 & 11/12 & 100.00\% & 83.85 ($7.253\times$) & $5.993\times$ & Small-only collapse \\
+\textbf{\texttt{Live\_AutoTrans\_H050}} & \textbf{27/36 (75.0\%)} & 7/12 & \textbf{8/12} & \textbf{12/12} & \textbf{85.13\%} & \textbf{35.96 ($3.111\times$)} & $2.631\times$ & \textbf{$+27.78\text{ pp}$ vs.\ Random (17/36)} \\
+\textbf{\texttt{Live\_AutoTrans\_H080}} & \textbf{27/36 (75.0\%)} & \textbf{9/12} & 6/12 & \textbf{12/12} & \textbf{91.38\%} & \textbf{46.40 ($4.014\times$)} & $3.166\times$ & Equal Code/Prose totals; 15/36 exact \\
+\texttt{Live\_RandomClutch\_H050} & 17/36 (47.2\%) & 3/12 & 3/12 & 11/12 & 85.55\% & 34.70 ($3.002\times$) & $2.335\times$ & Matched-rate random control \\
+\texttt{Live\_RandomClutch\_H080} & 18/36 (50.0\%) & 5/12 & 2/12 & 11/12 & 91.87\% & 46.74 ($4.043\times$) & $3.209\times$ & Matched-rate random control \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{Cross-Arch Stiefel Alignment (0 Big Grads):} QSA $\cos=0.8915$ vs.\ GDN $\cos=0.8921$ (max ortho err $1.525/1.510\times 10^{-12}$); Ridge $49.80 \to 87.88$ vs.\ Stiefel $48.62$ PPL} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{Same-Vocabulary Zero-FLOP 2B$\to$Frozen 35B Hybrid MoE Porting and 4-Stream \texttt{mHC} Alignment (RTX~PRO~6000 Blackwell).}
+To close the intermediate-only gap identified above and test whether output-head Stiefel porting scales directly onto a frozen 35B hybrid MoE model with zero Big-model gradients, we couple \texttt{Qwen3.5-2B} with frozen \texttt{Qwen4-35B-A3B} (sharing the 248K vocabulary at 99.9\% overlap; Table~\ref{tab:porting_35b_mhc}).
+Across the final pre-LMHead representation, closed-form orthogonal Stiefel SVD achieves $\text{cos\_fwd} = \text{cos\_rev} = 0.9087$, $\text{CKA} = 0.8967$, and $\text{ortho\_err} = 1.30 \times 10^{-12}$, whereas unconstrained Ridge suffers spectral blowup ($\sigma_{\max} = 42.66$).
+Measuring per-stream alignment across all four streams ($Q_0 \dots Q_3$) of the 4-stream manifold-constrained hyper-connection (\texttt{mHC}) residual topology reveals consistent orthogonal coherence across both GDN and QSA layers: individual stream cosines spanned 0.79204--0.93485, and cosines after stream averaging spanned 0.86886--0.93367.
+Porting a 2B-only adaptation across the Stiefel LMHead shaft (\texttt{Arm3\_Stiefel\_LinearLMHead\_a2.0}) lowers frozen 35B held-out task perplexity by $-38.5\%$ vs.\ untreated ($49.80 \to 30.62$, NLL $3.9080 \to 3.4218$, Target Top-1 $34.15\% \to 38.89\%$)---achieving $3.51\times$ lower perplexity than a norm-matched Random Orthogonal placebo (107.55 PPL, 27.78\% Top-1) and beating unconstrained Ridge (39.97 PPL, 1.2117 WT2) while retaining 96.31\% WikiText-2 Top-1 agreement (WT2 NLL up $+0.0277$ from 1.1513 to 1.1790; \texttt{Arm4\_Stiefel\_LogitGear} retains 99.88\% WT2 Top-1).
+As on 8B, this perplexity reduction does not establish exact schema emission: greedy \texttt{Schema Format} and \texttt{Exact Match} remain at 0.00\% on frozen 35B without target-side fine-tuning.
+
+\begin{table}[t]
+\centering
+\caption{Zero-Big-Training Stiefel porting from \texttt{Qwen3.5-2B} onto frozen \texttt{Qwen4-35B-A3B} (RTX~PRO~6000 Blackwell, 248K shared vocabulary, 0 Big gradients; pre-LMHead Stiefel $\cos=0.9087$, $\text{CKA}=0.8967$, $\text{ortho\_err}=1.30\times 10^{-12}$; 4-stream \texttt{mHC} individual stream $\cos=0.792\text{--}0.935$, stream-averaged $\cos=0.869\text{--}0.934$).}
+\label{tab:porting_35b_mhc}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+Arm (\texttt{2B} $\to$ Frozen \texttt{35B-A3B}, 0 Grads) & Eval NLL & Eval PPL & Target Top-1 & WT2 Top-1 & WT2 NLL & Causal / Scope Note \\
+\midrule
+\texttt{Arm0\_Frozen\_35B\_Base} & 3.9080 & 49.80 & 34.15\% & 100.00\% & 1.1513 & Unadapted frozen 35B \\
+\texttt{Random\_Ortho\_Placebo} & 4.6779 & 107.55 & 27.78\% & 96.93\% & 1.1611 & $3.51\times$ worse PPL than Arm3 \\
+\texttt{Unconstrained\_Ridge\_Shaft} & 3.6881 & 39.97 & 35.52\% & 94.84\% & 1.2117 & Spectral blowup ($\sigma_{\max}=42.66$) \\
+\textbf{\texttt{Arm3\_Stiefel\_LinearLMHead\_a2.0}} & \textbf{3.4218} & \textbf{30.62 ($-38.5\%$)} & \textbf{38.89\%} & \textbf{96.31\%} & 1.1790 & Best PPL ($+0.0277$ WT2 NLL); 0\% greedy schema \\
+\texttt{Arm4\_Stiefel\_LogitGear\_a2.5} & 3.8538 & 47.17 & 34.15\% & \textbf{99.88\%} & \textbf{1.1504} & Near-exact general retention \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{The Discrete Greedy Schema Wall: Ported Logit Gear and 3-Seed Control (Zero 8B Gradients).}
+To test whether a lightweight same-vocabulary logit gearbox (alone or coupled with the orthogonal Stiefel hidden-state shaft) crosses the 0\% discrete greedy-emission boundary on frozen \texttt{Qwen3-8B} without 8B gradients, we evaluate both an original single run (Table~\ref{tab:hybrid_logit_schema}, A100-40GB; task perplexity computed on 32 pairs, exact generation on the first 16 distinct prompts with a 44-token limit and comparison through the first closing brace after trimming) and a separate three-seed control over the same 16 prompts.
+In the original single run, untreated frozen \texttt{Qwen3-8B} (7.0235 task PPL, WT2 15.7425) and Stiefel-only hidden steering (3.2216 task PPL) scored 0/16 exact, while \texttt{Logit\_Gearbox} ($g=0.5$) reached 16/16 exact at WT2 PPL 16.2474 ($+0.5049$ single-run drift) and \texttt{Hybrid (hidden 0.3, logit 0.8)} reached 16/16 exact at WT2 PPL 16.8848.
+In the separate three-seed control (16 distinct prompts repeated over 3 seeds; untreated baseline WT2 PPL 15.7424), \texttt{Logit (gain 0.5)} passed 46/48 generations (16, 14, 16 by seed; mean WT2 PPL 16.11 [16.10943]), \texttt{Hybrid (hidden 0.3, logit 0.8)} passed 48/48 (16, 16, 16; mean WT2 PPL 16.73 [16.73060]), and \texttt{Shuffled Hybrid (hidden 0.3, logit 0.8)} passed 48/48 (16, 16, 16; mean WT2 PPL 16.66 [16.66373]).
+The hybrid's mean WikiText-2 PPL exceeds logit-only by $+0.62117$ while changing both the hidden map and the logit gain, so the two extra exact generations cannot be attributed to alignment, and the hybrid showed no gain over its matched shuffled control.
+The discrete argmax threshold for strict syntactic schemas is therefore crossed by the ported logit gear itself; hidden-state Stiefel shafts lower perplexity without spectral blowup but do not carry the schema result.
+
+\begin{table}[t]
+\centering
+\caption{Original single-run Logit-gear and Hybrid (hidden + logit) schema evaluation on frozen \texttt{Qwen3-8B} (NVIDIA A100-40GB, strictly zero gradients on 8B; task PPL on 32 pairs, exact generation on the first 16 prompts with a 44-token limit through the first closing brace after trimming). In the separate 3-seed control (untreated WT2 15.7424), \texttt{Logit (0.5)} passed 46/48 (mean WT2 16.11), while \texttt{Hybrid (hidden 0.3, logit 0.8)} and \texttt{Shuffled Hybrid (hidden 0.3, logit 0.8)} both passed 48/48 (mean WT2 16.73 and 16.66).}
+\label{tab:hybrid_logit_schema}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+Arm (Single Run, Frozen \texttt{Qwen3-8B}, 0 Grads) & Task PPL (32) & Valid (16) & Exact (16) & WT2 PPL & Diagnostic Finding \\
+\midrule
+\texttt{Frozen\_8B\_Baseline} & 7.0235 & 0.0\% (0/16) & 0.0\% (0/16) & \textbf{15.7425} & Unadapted frozen 8B \\
+\texttt{Stiefel\_Only} ($\beta=0.5$) & 3.2216 & 0.0\% (0/16) & 0.0\% (0/16) & 15.9016 & Cuts PPL $2.18\times$; below argmax \\
+\textbf{\texttt{Logit\_Gearbox} ($g=0.5$)} & \textbf{1.0013} & \textbf{100.0\% (16/16)} & \textbf{100.0\% (16/16)} & \textbf{16.2474} & $+0.5049$ single-run WT2 (46/48 3-seed) \\
+\texttt{Logit\_Gearbox} ($g=1.0$) & 1.0000 & 100.0\% (16/16) & 100.0\% (16/16) & 17.2147 & Stronger WT2 drift ($+1.4722$) \\
+\texttt{Hybrid (hidden 0.3, logit 0.8)} & 1.0006 & 100.0\% (16/16) & 100.0\% (16/16) & 16.8848 & 3-seed: 48/48, ties shuffled (16.73 vs.\ 16.66) \\
+\texttt{Hybrid (hidden 0.5, logit 1.0)} & 1.0021 & 100.0\% (16/16) & 100.0\% (16/16) & 17.4492 & Upper gain boundary \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Cross-Modal Speech-to-LLM Segment Retrieval with Stiefel Gearboxes}
+\label{sec:audio_gearbox}
+
+Finally, we test whether orthogonal Stiefel alignment generalizes beyond text-only checkpoints across an acoustic-to-linguistic modality boundary by coupling a frozen \texttt{Whisper-small} speech encoder into a frozen \texttt{Qwen3-1.7B} language model (NVIDIA A100-40GB; Table~\ref{tab:audio_gearbox}).
+We fit on 216 LibriSpeech segment rows (full utterances and eligible temporal quartiles) and evaluated segment retrieval on 93 held-out rows; utterance-level overlap across the split boundary is unverified, and speech recognition accuracy was not tested.
+Pure closed-form Stiefel SVD aligns frozen speech states to frozen LLM hidden states at 0.8802 cosine at deep semantic layer \texttt{L20} (where Random Orthogonal scores 0.0\% R@1) and 0.9046 cosine at \texttt{L27} (where Random Orthogonal scores 1/93 = 1.1\% R@1).
+Anchoring a compact 256-dimensional learned gear on the orthogonal Stiefel shaft (\texttt{Stiefel + Tiny Gear}) reaches 0.9556 cosine, R@1 of 35/93 (37.6\%), and R@5 of 50.5\% at layer \texttt{L20}---$2.50\times$ higher R@1 than unconstrained Ridge (14/93 = 15.1\% R@1; exact ratio $35/14 = 2.50$), whose spectral norm explodes to $\sigma_{\max} = 1{,}710.6$.
+At entry layer \texttt{L00}, the learned map reaches 35/93 (37.6\%) R@1 and 66.7\% R@5, which is $17.5\times$ the Random Orthogonal reference of 2/93 (2.2\% R@1).
+This confirms that unit-norm Stiefel geometry provides a stable cross-modal segment-retrieval bridge where unconstrained linear regression destabilizes.
+
+\begin{table}[t]
+\centering
+\caption{Cross-modal speech-to-LLM segment retrieval coupling frozen \texttt{Whisper-small} into frozen \texttt{Qwen3-1.7B} (NVIDIA A100-40GB, 216 fit / 93 eval LibriSpeech segment rows; utterance-level overlap unverified; ASR not tested). At \texttt{L20}, \texttt{Stiefel+Gear} reaches 0.9556 cosine, 35/93 (37.6\%) R@1, and 50.5\% R@5 ($2.50\times$ Ridge 14/93, $\sigma_{\max}=1{,}710.6$); at \texttt{L00}, it reaches 35/93 (37.6\%) R@1 and 66.7\% R@5 ($17.5\times$ Random Orthogonal 2/93).}
+\label{tab:audio_gearbox}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Target LLM Layer & Pure Stiefel Cos & Pure Stiefel R@1 / R@5 & \textbf{Stiefel+Gear Cos} & \textbf{Stiefel+Gear R@1 / R@5} & Ridge R@1 ($\sigma_{\max}$) & Random Ortho R@1 \\
+\midrule
+\textbf{Entry \texttt{L00}} & 0.7373 & 9.7\% / 26.9\% & 0.8298 & \textbf{37.6\% / 66.7\%} & 37.6\% (2.8) & 2.2\% \\
+Middle \texttt{L08} & 0.8761 & 2.2\% / 12.9\% & 0.6742 & 18.3\% / 40.9\% & 10.8\% (1,730.4) & 0.0\% \\
+Middle \texttt{L14} & 0.8773 & 3.2\% / 8.6\% & 0.8733 & 24.7\% / 43.0\% & 15.1\% (1,727.8) & 0.0\% \\
+\textbf{Semantic \texttt{L20}} & 0.8802 & 8.6\% / 18.3\% & \textbf{0.9556} & \textbf{37.6\% / 50.5\%} & 15.1\% (1,710.6) & 0.0\% \\
+\textbf{Pre-LMHead \texttt{L27}} & \textbf{0.9046} & 5.4\% / 20.4\% & 0.9400 & 16.1\% / 40.9\% & 16.1\% (17.5) & 1.1\% \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
 % ==============================================================================
 \section{Related Work}
 \label{sec:related}
@@ -685,7 +822,7 @@ Arm (\texttt{0.6B} $\leftrightarrow$ \texttt{8B} Clutch) & Eval NLL & Eval PPL &
 The Platonic Representation Hypothesis~\cite{huh2024platonic} proposes that neural networks trained across distinct architectures and objectives converge toward shared statistical geometry, while linear Centered Kernel Alignment (CKA)~\cite{kornblith2019cka} provides an orthogonal- and scale-invariant similarity probe across unequal widths.
 Recent theoretical analyses---notably Balestriero and LeCun's identifiability and joint-embedding predictive bounds~\cite{balestriero2026jepa}---have sparked active debate over the scope of idealized convergence proofs: critics rightly note that asymptotic theorems often rely on stylized assumptions (infinite data, exact bijective data-generating manifolds, or uniform kernel spectra) and that high observational CKA alone does not prove functional or causal interchangeability between real finite-width checkpoints.
 \texttt{Plato-Gearbox / Cardan} deliberately sidesteps idealized universal claims in favor of an \textbf{empirical causal-control methodology}: rather than treating observational CKA (e.g., 0.99295 across \texttt{Qwen3-14B} and \texttt{Qwen2.5-14B-Instruct}) as sufficient evidence, every functional claim in this study is subjected to norm-matched, row-permuted \textbf{shuffled orthogonal shaft controls} ($Q_{\text{shuf}} = P Q^*$), inverse \textbf{Reverse Gear} rotations ($Q^\top, 1/g$), and matched random-expert placebos across CUDA and Apple Metal.
-This causal discipline separates genuine alignment from observational artifacts---establishing sharp gaps against shuffled controls ($+2.55\;\tau@12$ in Table~\ref{tab:closed_loop_dualtap}, $+35.0\text{ pp}$ tags in Table~\ref{tab:skill_transfer_spherical}, $+1.2983$ NLL in Table~\ref{tab:skill_transfer_unhinted}, $-55.4\%$ PPL in Table~\ref{tab:upgrade_porting}, and $81.4\% / 78.4\%$ vs.\ $0.0\%$ Top-1 in Table~\ref{tab:prefill_handoff}) while cleanly documenting where finite-width transfer breaks down (unconstrained 10-layer Ridge spectral blowup proving $\|Q\|_2=1$ Stiefel necessity, multi-tap KV-propagating static residual perturbation $-0.24\;\tau$ and online Synchromesh Clutch closure, LoRA and 3-tap overfitting, and prompt-only exposure-bias drift cured from 0.0\% $\to$ 30.0\% by completion-norm fitting yet still $-7.5\text{ pp}$ shy of Exact Big).
+This causal discipline separates genuine alignment from observational artifacts---establishing sharp gaps against shuffled controls ($+2.55\;\tau@12$ in Table~\ref{tab:closed_loop_dualtap}, $+35.0\text{ pp}$ tags in Table~\ref{tab:skill_transfer_spherical}, $+1.2983$ NLL in Table~\ref{tab:skill_transfer_unhinted}, $-55.4\%$ PPL vs.\ untreated / $-55.5\%$ vs.\ shuffled in Table~\ref{tab:upgrade_porting}, and matched 50\%-skip $80.78\%$ vs.\ $0.00\%$ Top-1 in Table~\ref{tab:prefill_handoff}) while cleanly documenting where finite-width transfer breaks down (10-layer unconstrained Ridge instability contrasted with 5-layer Stiefel transfer, multi-tap KV-propagating static residual perturbation $-0.24\;\tau$ and zero-initialized reverse-gear gate inactivity, LoRA and 3-tap overfitting, and prompt-only exposure-bias drift lifted at 50\% skip to 11/40 linear and 12/40 normalized by completion fitting yet still below Exact Big at 15/40).
 
 \paragraph{Orthogonal alignment, Procrustes, and parameter-efficient tuning.}
 Closed-form Orthogonal Procrustes analysis~\cite{schonemann1966procrustes} recovers the exact norm-preserving rotation $Q \in O(d)$ minimizing $\|Q X - Y\|_F$.
@@ -706,15 +843,18 @@ Building on open serving foundations including \texttt{llama.cpp/ggml}~\cite{lla
 A central goal of this study is to separate verified mechanical levers from plausible but falsified interventions.
 We report five concrete negative results and scope boundaries directly alongside our positive results.
 
-\subsection{Honest Closure on Zero-Init Reverse-Gear Synchromesh Clutches}
+\subsection{Zero-Initialized Gate Inactivity in Reverse-Gear Clutches}
 \label{sec:clutch_closure}
 
-Directly testing whether a learned zero-init gating module (\texttt{Synchromesh Clutch}, 602,115 params $= 1.148\text{ MiB}$ FP16, 5,555 shaft tokens on \texttt{Qwen3-0.6B $\to$ Looped Qwen3-8B}, RTX~PRO~6000 Blackwell, 120.55~s) can turn the $-0.24\;\tau$ KV-propagating Reverse-Gear perturbation (Table~\ref{tab:closed_loop_kv_control}) into a net end-to-end speculative gain produced a clean negative closure (Table~\ref{tab:clutch_closure}): static blending again degraded acceptance ($5.2886 \to 4.7485\;\tau$, $-0.5401$), while the learned zero-init clutch converged to remain strictly shut ($+0.0000\;\tau$ vs.\ uncoupled and $+0.0000\;\tau$ vs.\ shuffled clutch, all at 5.2886 / 169 verify rounds).
-We therefore retire online Reverse-Gear Synchromesh Clutches and focus \texttt{Plato-Gearbox / Cardan} on its five empirically validated pillars: Cross-Architecture MoE Routing Shafts, Circuit-Aware VRAM Pinning, Early-Exit Prefill Skipping and Forward Skill Transfer, Zero-Big-Training Upgrade Porting, and Mid-Sentence Automatic Transmission.
+To test whether a learned gating module (\texttt{Synchromesh Clutch}, 602,115 params $= 1.148\text{ MiB}$ FP16, 5,555 shaft tokens on \texttt{Qwen3-0.6B $\to$ Looped Qwen3-8B}, RTX~PRO~6000 Blackwell, 120.55~s) can turn the static Reverse-Gear perturbation (Table~\ref{tab:closed_loop_kv_control}) into a net speculative gain, we evaluated a gated residual $\tanh(g)\, U f(x)$ (Table~\ref{tab:clutch_closure}).
+Because both the gate scalar $g$ and its output projection $U$ started at zero, the derivative with respect to $U$ contained $\tanh(g)=0$ and the derivative with respect to $g$ contained $U=0$; all initial gradients in the learned branch vanished identically and the branch stayed inactive.
+Consequently, the baseline, real, and shuffled gates each averaged 5.2886 $\tau$ across 169 verify rounds with parity on 18/20 prompts, while static blending degraded acceptance to 4.7485 ($-0.5401$).
+This zero-initialization prevents a test of learned coupling.
+A separate, archived 40-prompt run with non-zero initialization recorded 6.2988 real vs.\ 6.5205 shuffled (30/40 parity each; not pooled with Table~\ref{tab:clutch_closure}), which also failed to demonstrate an alignment-specific benefit.
 
 \begin{table}[t]
 \centering
-\caption{Decisive Reverse-Gear Synchromesh Clutch negative closure (RTX~PRO~6000 Blackwell, 120.55~s, \texttt{Qwen3-0.6B $\to$ Looped Qwen3-8B}, 602,115-param 1.148~MiB zero-init clutch). Static blending hurts ($-0.540\;\tau$) and the zero-init clutch stays closed ($+0.0000\;\tau$), cleanly closing this branch.}
+\caption{Zero-initialized Reverse-Gear gate diagnostic (RTX~PRO~6000 Blackwell, 120.55~s, \texttt{Qwen3-0.6B $\to$ Looped Qwen3-8B}, 602,115-param 1.148~MiB gate). Static blending degrades acceptance ($-0.5401\;\tau$); because both gate scalar $g$ and output projection $U$ started at zero, initial gradients vanished identically and the learned branch stayed inactive (preventing a test of learned coupling).}
 \label{tab:clutch_closure}
 \small
 \begin{fittable}
@@ -724,40 +864,40 @@ Arm (Synchromesh Clutch, $K=8$) & Mean $\tau$ & Verify Rounds & Bit-Exact Parity
 \midrule
 \texttt{Arm0\_Uncoupled\_06B} & \textbf{5.2886} & 169 & 18/20 & 17.65 & Baseline \\
 \texttt{Arm1\_StaticBlend\_NoClutch\_a015} & 4.7485 & 183 & 18/20 & 19.63 & $-0.5401\;\tau$ (degrades) \\
-\texttt{Arm2\_Synchromesh\_Clutch\_Real} & 5.2886 & 169 & 18/20 & 18.01 & \textbf{$+0.0000\;\tau$ (retired)} \\
-\texttt{Arm3\_Synchromesh\_Clutch\_Shuffled} & 5.2886 & 169 & 18/20 & 17.99 & $+0.0000\;\tau$ (control) \\
+\texttt{Arm2\_Synchromesh\_Clutch\_Real} & 5.2886 & 169 & 18/20 & 18.01 & $+0.0000\;\tau$ (zero-init inactive) \\
+\texttt{Arm3\_Synchromesh\_Clutch\_Shuffled} & 5.2886 & 169 & 18/20 & 17.99 & $+0.0000\;\tau$ (zero-init inactive) \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\subsection{Additive Logit Boosting Fails Placebo Separation}
-Without random controls, the positive boost arm on RTX~3090 (\texttt{P1}, $+0.30$ on the 128 intersecting experts) would appear to gain $+4/80$ tasks over unperturbed control (\texttt{C0}: 73/80 $\to$ 77/80).
-However, the matched random-expert placebo (\texttt{R1}, $+0.30$ on 128 disjoint random experts across the same layers $L8\text{--}L39$) achieves 76/80 with fewer completion tokens (88,161 vs.\ 117,456) and faster wall time (649.0~s vs.\ 800.6~s; McNemar $p=1.0$).
-Apple Metal replicates this exact null: random $+0.30$ placebo (\texttt{M2}) scores 34/35 while targeted $+0.30$ (\texttt{M1}) scores 32/35.
-In contrast, $-3.00$ knockout separates cleanly on both platforms (CUDA Code $23/40$ vs.\ $33/40$ random knockout, $p=0.00443$, $6.73\times$ wall explosion, Wilcoxon $p<10^{-12}$; Metal Code $12/20$ vs.\ $17/20$, $4.49\times$ wall explosion).
-Therefore, blind static logit boosting is \textbf{falsified} as a general accuracy lever; the verified production deployment of the 128-expert shaft is non-invasive VRAM residency pinning (\texttt{--pin-experts-json}), which cuts tight-VRAM wall time by $-20.3\%$ without distorting logits.
+\subsection{Additive Logit Boosting vs.\ Paired Placebo Controls}
+Without random controls, the positive boost arm on RTX~3090 (\texttt{P1}, $+0.30$ on the 128 intersecting experts) passed 77/80 vs.\ 73/80 untreated (\texttt{C0}).
+Against the matched random-expert placebo (\texttt{R1}, $+0.30$ on 128 disjoint random experts across $L8\text{--}L39$, 76/80, 88,161 vs.\ 117,456 tokens, 649.0 vs.\ 800.6~s), exact two-sided McNemar $p=1.0$ (2 vs.\ 1 discordant pairs): no difference was detected, while equality and general ineffectiveness remain unproved.
+On Apple Metal, the positive placebo (\texttt{M2}) passed 34/35 versus 32/35 for targeted \texttt{M1}.
+Under $-3.00$ suppression on RTX~3090, overall pass rate fell to 60/80 vs.\ 73/80 untreated ($p=0.00443$) and 65/80 random suppression ($p=0.42436$), with coding subsets 23/40, 35/40, and 33/40 and total elapsed time $6.73\times$ that under random suppression; on Apple Metal, targeted suppression passed 12/20 coding tasks vs.\ 17/20 untreated (elapsed time rose from 1,509.1 to 6,780.5~s, $4.49\times$, including a timeout; no random-suppression arm).
+Rather than heuristic additive logit boosting, our deployed systems primitive is non-invasive VRAM residency pinning (\texttt{--pin-experts-json}, 0.0~MiB additional storage at reported resolution), which reduced tight-VRAM run total time by 20.3\% without perturbing router logits.
 
 \subsection{Soft-KL Distillation Collapse and No-Think Math Ceiling}
 Table~\ref{tab:gearbox_ablation} summarizes our single-anchor text-only and soft-KL distillation ablations on \texttt{Qwen3-1.7B} (RTX~PRO~6000 Blackwell).
 Two instructive failure modes emerge:
 \begin{enumerate}
- \item \textbf{Validation NLL anticorrelates with held-out coding:} Under text-only teacher demonstrations from \texttt{Qwen3-8B}, unconstrained LoRA achieves the lowest validation NLL (0.0590, PPL 1.06) while collapsing held-out coding to 0/10 (12/40 overall, CKA 0.6968). Closed-form \texttt{VirtualProcrustes} holds CKA at 0.9976 ($\text{ortho\_err}=9.33\times 10^{-15}$) and reaches 23/40 (Code 7/10, Math 4/14).
- \item \textbf{No-think soft-KL without $K_{\text{big}}$ CKA collapses coding:} When distilling soft logits from \texttt{Qwen3-14B} under short no-think responses (where the big anchor itself scores 23/40 with 0/14 multi-step math), pure soft-KL (\texttt{Arm2\_StageB1\_SoftKL}) drops to 13/40 (0/10 Code, 0/14 Math, CKA 0.9045). Adding $K_{\text{big}}$ CKA alignment (\texttt{Arm3\_StageB2\_KL\_CKA}) recovers $+4/40$ tasks (17/40, Code $0/10 \to 4/10$, CKA 0.9265) and beats matched \texttt{LoRA+KL+CKA} (15/40, Code 2/10), yet cannot surpass the 0/14 math ceiling embedded in short no-think teacher traces.
+ \item \textbf{Low validation loss coexisted with low held-out coding scores in some arms:} Under text-only teacher demonstrations from \texttt{Qwen3-8B}, unconstrained LoRA achieved the lowest validation NLL (0.0590, PPL 1.06) while held-out coding fell to 0/10 (12/40 overall, CKA vs.\ base 0.6968). Closed-form \texttt{VirtualProcrustes} held CKA vs.\ base at 0.9976 ($\text{ortho\_err}=9.33\times 10^{-15}$) and stayed level with the untouched student on task pass rate (23/40 vs.\ 21/40, not significant) while lowering text-only validation NLL from 0.3344 to 0.2473.
+ \item \textbf{No-think soft-KL without $K_{\text{big}}$ CKA collapses coding:} In the reported soft-logit distillation run from \texttt{Qwen3-14B} under short no-think responses (where the big anchor itself scores 23/40 with 0/14 multi-step math), pure soft-KL (\texttt{Arm2\_StageB1\_SoftKL}) dropped to 13/40 (0/10 Code, 0/14 Math, CKA to teacher 0.9045). Adding $K_{\text{big}}$ CKA alignment (\texttt{Arm3\_StageB2\_KL\_CKA}) raised CKA to teacher to 0.9265 (17/40, Code $0/10 \to 4/10$; from the margins, exact McNemar $p \ge 0.125$) against matched \texttt{LoRA+KL+CKA} (15/40, Code 2/10), yet could not surpass the 0/14 math ceiling embedded in short no-think teacher traces.
 \end{enumerate}
 
 \begin{table}[t]
 \centering
-\caption{Negative-result and ablation receipts from single-anchor text-only (\texttt{Qwen3-8B} $\to$ \texttt{Qwen3-1.7B}, 540,672 params) and big-anchor soft-KL + $K_{\text{big}}$ CKA (\texttt{Qwen3-14B} $\to$ \texttt{Qwen3-1.7B}) evaluations on the 40-task strictly held-out suite.}
+\caption{Negative-result and ablation receipts from single-anchor text-only (\texttt{Qwen3-8B} $\to$ \texttt{Qwen3-1.7B}, 540,672 params) and big-anchor soft-KL + $K_{\text{big}}$ CKA (\texttt{Qwen3-14B} $\to$ \texttt{Qwen3-1.7B}) evaluations on the 40-task strictly held-out suite. CKA* measures alignment to the untouched base student in Text-Only rows and alignment to the teacher in Soft-KL rows.}
 \label{tab:gearbox_ablation}
 \small
 \begin{fittable}
 \begin{tabular}{@{}llrrrrrr@{}}
 \toprule
-Regime & Arm & Pass (/40) & Code (/10) & Logic (/4) & Math (/14) & Val NLL & CKA \\
+Regime & Arm & Pass (/40) & Code (/10) & Logic (/4) & Math (/14) & Val NLL & CKA* \\
 \midrule
 Text-Only & \texttt{Arm0\_Student\_Baseline} & 21/40 (52.5\%) & 6/10 & 0/4 & 3/14 & 0.3344 & 1.0000 \\
-Text-Only & \textbf{\texttt{Arm1\_VirtualProcrustes}} & \textbf{23/40 (57.5\%)} & \textbf{7/10} & 0/4 & \textbf{4/14} & 0.2473 & \textbf{0.9976} \\
+Text-Only & \texttt{Arm1\_VirtualProcrustes} & 23/40 (57.5\%) & 7/10 & 0/4 & 4/14 & 0.2473 & \textbf{0.9976} \\
 Text-Only & \texttt{Arm2\_Cayley\_OFT\_QG} & 15/40 (37.5\%) & 3/10 & 0/4 & 0/14 & 0.0675 & 0.8395 \\
 Text-Only & \texttt{Arm3\_Cayley\_CircuitW} & 16/40 (40.0\%) & 4/10 & 0/4 & 0/14 & 0.0867 & 0.8017 \\
 Text-Only & \texttt{Arm4\_Unconstrained\_LoRA} & 12/40 (30.0\%) & 0/10 & 0/4 & 0/14 & 0.0590 & 0.6968 \\
@@ -771,10 +911,10 @@ Soft-KL & \texttt{Arm4\_LoRA\_KL\_CKA} & 15/40 (37.5\%) & 2/10 & 1/4 & 0/14 & 0.
 \end{table}
 
 \subsection{Domain Trade-Offs and Hardware-Regime Scope Boundaries}
-In Table~\ref{tab:gearbox_multibig}, \texttt{Arm5\_MultiBig\_ClutchCayley} unlocks Logic from 0/4 to 3/4 ($+75\text{ pp}$) at Val NLL 0.0442, proving that iterative Cayley updates can activate reasoning patterns untouched by closed-form Procrustes, yet reduces CKA vs.\ base to 0.8868 and degrades Code ($6/10 \to 4/10$) and Math ($3/14 \to 0/14$).
-Similarly, \texttt{Arm4\_ContrastiveGear} ($\beta=0.25$) matches the 8/10 Code peak (CKA 0.9973) while dropping Math from 3/14 to 0/14.
-Thus, closed-form \texttt{Shaft\_Procrustes} $(Q, g)$ and \texttt{RackPinion} $(Q, g, +b)$ remain the Pareto-dominant general-purpose operators, whereas \texttt{ClutchCayley} is best viewed as a task-routable specialist gear rather than a single global replacement.
-On the systems side, under live high-residency $4\times 64\text{K}$ pressure on 24~GB RTX~3090 (9,373/10,240 VRAM experts already resident), 128-expert circuit pinning lifts circuit residency $116 \to 128/128$ (100.00\% hit, $+6.73\text{ pp}$) while remaining throughput-neutral (200.65 vs.\ 200.57~agg tok/s), whereas under tight-VRAM regimes ($< 5\text{K}$ residual slots) the same zero-overhead pin delivers $-20.3\%$ wall reduction on 24~GB RTX~3090 and $+52.9\%$ relative VRAM expert hit lift on 16~GB 80.00~W Laptop RTX~4090.
+In Table~\ref{tab:gearbox_multibig}, the iterative \texttt{Arm5\_MultiBig\_ClutchCayley} arm passed 3/4 logic tasks vs.\ 0/4 for the untreated model (Val NLL 0.0442, CKA vs.\ base 0.8868), while its coding count fell from 6/10 to 4/10 and math fell from 3/14 to 0/14; four logic prompts do not establish a general mechanism.
+Similarly, \texttt{Arm4\_ContrastiveGear} ($\beta=0.25$) matched the 8/10 Code count (CKA 0.9973) while dropping Math from 3/14 to 0/14.
+Closed-form \texttt{Shaft\_Procrustes} $(Q, g)$ and \texttt{RackPinion} $(Q, g, +b)$ preserved base CKA ($\ge 0.9973$) and lowered validation NLL without establishing a general Pareto-dominance theorem across tasks, whereas \texttt{ClutchCayley} traded coding and math totals for 3/4 on four logic prompts.
+On the systems side, under the $4\times 64\text{K}$ high-residency RTX~3090 workload (9,373/10,240 VRAM experts already resident), 128-expert circuit pinning lifted residency from 116/128 to 128/128 ($+9.375\text{ pp}$), lifted circuit hit rate from 93.27\% to 100.00\% ($+6.73\text{ pp}$), and reported aggregate throughput of 200.65 vs.\ 200.57~tok/s, whereas under the tested tight-VRAM partitions the same 0.0~MiB-storage pin reduced RTX~3090 elapsed time from 577.4 to 460.1~s ($-20.3\%$ run-total change) and raised 80.00~W Laptop RTX~4090 overall VRAM hit rate from 14.72\% to 22.50\% ($+52.9\%$ relative).
 
 % ==============================================================================
 \section{Conclusion}
@@ -782,10 +922,11 @@ On the systems side, under live high-residency $4\times 64\text{K}$ pressure on 
 % ==============================================================================
 
 Cross-precision, cross-backend, and cross-family measurements reveal a consistent structural regularity: load-bearing reasoning pathways occupy narrow, low-distortion subspaces that survive quantization, hardware runtime, and model-family boundaries.
-On sparse MoE models, the 128-expert intersecting shaft aligns across CUDA \texttt{Mih-4.1} and Apple Metal \texttt{UD-IQ2\_XXS} (exact \texttt{L19} Rank \#1/\#2/\#3, $8.88\times$ top-16 enrichment), fails catastrophically under $-3.00$ knockout ($p=0.00443$, $6.73\times$ CUDA and $4.49\times$ Metal wall collapse), and delivers zero-distortion Tier-0 residency pinning (\texttt{--pin-experts-json}, $-20.3\%$ tight-VRAM wall on 250.00~W RTX~3090, $+52.9\%$ relative VRAM expert hit rate and 20/20 bit-exact Suite~A on 80.00~W 16~GB Laptop RTX~4090) rather than unvalidated additive logit boosts.
-Across distinct dense model families (\texttt{Qwen3-8B}, \texttt{Qwen3-14B}, \texttt{Qwen2.5-14B-Instruct}, CKA $\ge 0.992$), exact-orthogonal \texttt{Shaft\_Procrustes} and \texttt{RackPinion} Representation Gearboxes preserve manifold geometry ($\text{CKA} \ge 0.9973$, $\text{ortho\_err}=3.22\times 10^{-15}$) and outperform matched rank-16 LoRA by $+27.5\text{ pp}$ (23/40 vs.\ 12/40; Code 8/10 vs.\ 0/10).
-Across unequal widths, closed-form single-tap Ridge shafts skip 25\%--75\% of 8B prefill layers with zero fine-tuning for $1.82\times\text{--}1.87\times$ real 1K--8K Flash SDPA speedups (beating Small Alone by $+12.3\text{ to }+13.4\text{ pp}$ Top-1 vs.\ 0.00\%--0.62\% shuffled, with completion-norm fitting curing 48-step exposure bias from 0.0\% to 30.0\%), zero-shot Stiefel skill transfer achieves a $3.75\times$ perplexity drop on an unhinted zero-baseline schema while proving unit-norm orthogonality is mandatory over unconstrained Ridge, and 12\% bidirectional intersecting-weight distillation cuts reverse perplexity $8.21\times$ with zero forgetting.
-Finally, Zero-Big-Training Upgrade Porting drops frozen 8B task perplexity by $-55.4\%$ ($76.82 \to 34.27$ vs.\ 77.01 shuffled) from a 0.6B-only adaptation (with Coupled Gearbox 1.0 improving retention), while Mid-Sentence Automatic Transmission achieves 100.0\% exact Top-1 agreement while cutting 8B calls by 54.19\% ($H > 0.50$; 99.78\% at 58.49\% saved for $\text{margin} < 0.80$; $1.136\times$ live eager-Python speedup), bounded honestly by our clean negative closure on online Reverse-Gear Synchromesh Clutches ($+0.0000\;\tau$).
+On sparse MoE models, the 128-expert intersecting shaft overlaps across CUDA \texttt{Mih-4.1} and Apple Metal \texttt{UD-IQ2\_XXS} (71/128 top-16 overlap, $8.875\times$ uniform expectation; the same three layer-19 IDs matched as a set with Metal order 188, 41, 128). Across 80 paired CUDA tasks, targeted $-3.00$ suppression passed 60/80 vs.\ 73/80 untreated (exact McNemar $p=0.00443$) and 65/80 random suppression ($p=0.42436$), taking $6.73\times$ the elapsed time of random suppression (coding 23/40 vs.\ 35/40 and 33/40), while Apple Metal passed 12/20 vs.\ 17/20 untreated coding ($4.49\times$ elapsed time including a timeout; no random-suppression arm). Non-invasive Tier-0 VRAM pinning (\texttt{--pin-experts-json}, 0.0~MiB additional storage at reported resolution) cut tight-VRAM run total time by 20.3\% on 250.00~W RTX~3090 and lifted overall VRAM hit rate $+52.9\%$ relative on 80.00~W Laptop RTX~4090 (20/20 passed, 18,921 tokens).
+Across distinct dense model families (\texttt{Qwen3-8B}, \texttt{Qwen3-14B}, \texttt{Qwen2.5-14B-Instruct}, CKA $\ge 0.992$), orthogonal \texttt{Shaft\_Procrustes} and \texttt{RackPinion} keep base CKA $\ge 0.9973$ (vs.\ 0.8514 for matched rank-16 LoRA) and scored 23/40 vs.\ 21/40 untouched ($p \ge 0.50$ from margins); in a separate single-anchor control rerun, the real map reached minimum validation NLL 0.24654 vs.\ 0.33637 for the best of six perturbed controls without a significant student pass-rate gain.
+Across unequal widths, single-tap Ridge prefill handoffs reach 76.95\%--78.05\% Top-1 ($+12.26$ to $+13.36\text{ pp}$ above Small Alone; their 1K--8K forward passes were unmeasured), while timed uncached 1K--8K three-tap forward passes ran up to $1.87\times$ faster at 8K ($408.84$ vs.\ $765.61\text{ ms}$) at 62.19\% Top-1; completion-calibrated fitting lifted 50\%-skip rollout Pass@1 from 0/40 to 11/40 linear (49.7\% overlap) and 12/40 normalized (36.2\% overlap) vs.\ 15/40 Exact Big; 5-layer Stiefel unhinted transfer achieved a $3.75\times$ PPL drop (0/40 tags) contrasting with 10-layer unconstrained Ridge blowup; and 12\% top-rows-by-joint-score bidirectional distillation achieved an $8.21\times$ reverse PPL ratio vs.\ Base ($6.90\times$ vs.\ Forward-Only) while lowering retention NLL.
+Finally, Zero-Big-Training Upgrade Porting lowered frozen 8B task perplexity by $-55.4\%$ vs.\ untreated ($-55.5\%$ vs.\ 77.01 shuffled) from a 0.6B-only adaptation and scaled to frozen 35B hybrid MoE ($-38.5\%$ PPL $49.80 \to 30.62$, 96.31\% WT2 Top-1, $+0.0277$ WT2 NLL, 4-stream \texttt{mHC} individual cosines 0.792--0.935 and stream-averaged 0.869--0.934; 0\% greedy schema); on frozen 8B JSON schemas, a ported logit gear ($g=0.5$) reached 16/16 single-run ($+0.5049$ WT2) and 46/48 across three seeds (mean WT2 16.11), while \texttt{Hybrid (hidden 0.3, logit 0.8)} reached 48/48 (mean WT2 16.73) and showed no gain over its matched shuffled control (48/48, 16.66); and cross-modal speech segment retrieval (216 fit / 93 eval rows) reached 0.9556 cosine and 35/93 (37.6\%) R@1 / 50.5\% R@5 at layer 20 ($2.50\times$ over Ridge 14/93) and 66.7\% R@5 at layer 0 ($17.5\times$ over Random Orthogonal 2/93).
+In parallel, teacher-forced Mid-Sentence Automatic Transmission skipped 252/465 (54.19\%) 8B calls at 100.0\% Top-1 ($H > 0.50$; separate 4-prompt live margin test: 75.0\% live skip, $1.136\times$ token-rate ratio, 41.02\% token match), and scaled to frozen 35B hybrid MoE (\texttt{Qwen3-1.7B} $\leftrightarrow$ \texttt{Qwen4-35B-A3B}, Stiefel $\cos=0.892$ across GDN and QSA, max ortho err $1.510/1.525\times 10^{-12}$) with a $3.166\times$ elapsed-time ratio and $4.014\times$ token-rate ratio at $H > 0.80$ (saving 91.38\% of 35B calls, matching Code 9/12 and Prose 12/12 totals while Math fell $11/12 \to 6/12$; 15/36 exact), alongside our diagnostics on zero-initialized reverse-gear gate inactivity and multi-layer Ridge instability.
 Together, these results show that treating representation alignment and MoE residency as measurable, placebo-tested mechanical constraints unlocks faster inference systems and safer cross-scale model adaptation.
 
 \bibliographystyle{plain}

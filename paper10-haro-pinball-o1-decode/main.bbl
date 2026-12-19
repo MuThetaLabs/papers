@@ -1,0 +1,116 @@
+\begin{thebibliography}{10}
+
+\bibitem{agrawal2024sarathi}
+Amey Agrawal, Nitin Kedia, Ashish Panwar, Jayashree Mohan, Nipun Kwatra,
+  Bhargav~S. Gulavani, Alexey Tumanov, and Ramachandran Ramjee.
+\newblock Taming throughput-latency tradeoff in {LLM} inference with
+  {Sarathi-Serve}.
+\newblock In {\em 18th USENIX Symposium on Operating Systems Design and
+  Implementation (OSDI)}, pages 117--134, 2024.
+
+\bibitem{barnes1986hierarchical}
+Josh Barnes and Piet Hut.
+\newblock A hierarchical {$O(N \log N)$} force-calculation algorithm.
+\newblock {\em Nature}, 324(6096):446--449, 1986.
+
+\bibitem{dao2022flashattention}
+Tri Dao, Daniel~Y. Fu, Stefano Ermon, Atri Rudra, and Christopher R{\'e}.
+\newblock {FlashAttention}: Fast and memory-efficient exact attention with
+  {IO}-awareness.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2022.
+
+\bibitem{demoura2021lean4}
+Leonardo de~Moura and Sebastian Ullrich.
+\newblock The {Lean~4} theorem prover and programming language.
+\newblock In {\em Automated Deduction -- CADE 28}, volume 12699 of {\em LNCS},
+  pages 625--635, 2021.
+
+\bibitem{deepseek2024v2}
+{DeepSeek-AI}.
+\newblock {DeepSeek-V2}: A strong, economical, and efficient mixture-of-experts
+  language model.
+\newblock {\em arXiv preprint arXiv:2405.04434}, 2024.
+
+\bibitem{hsieh2024ruler}
+Cheng-Ping Hsieh, Simeng Sun, Samuel Kriman, Shantanu Acharya, Dima Rekesh, Fei
+  Jia, Yang Zhang, and Boris Ginsburg.
+\newblock {RULER}: What's the real context size of your long-context language
+  models?
+\newblock In {\em Conference on Language Modeling (COLM)}, 2024.
+
+\bibitem{kwon2023vllm}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph~E. Gonzalez, Hao Zhang, and Ion Stoica.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In {\em Proceedings of the 29th Symposium on Operating Systems
+  Principles (SOSP)}, pages 611--626, 2023.
+
+\bibitem{leviathan2023speculative}
+Yaniv Leviathan, Matan Kalman, and Yossi Matias.
+\newblock Fast inference from transformers via speculative decoding.
+\newblock In {\em Proceedings of the 40th International Conference on Machine
+  Learning (ICML)}, pages 19274--19286, 2023.
+
+\bibitem{necula1997pcc}
+George~C. Necula.
+\newblock Proof-carrying code.
+\newblock In {\em Proceedings of the 24th ACM SIGPLAN-SIGACT Symposium on
+  Principles of Programming Languages (POPL)}, pages 106--119, 1997.
+
+\bibitem{nvidia_ptx_isa}
+NVIDIA Corporation.
+\newblock {\em Parallel Thread Execution {ISA} Version 8.5}, 2024.
+\newblock Three-input logic instruction \texttt{lop3.b32} and warp ballot/match
+  primitives.
+
+\bibitem{tensorlean2026}
+Wei Qiang, Ganxiang Yang, Yi~Rong, and Ronghui Gu.
+\newblock {TensorLean}: Formal verification of production {GPU} kernels.
+\newblock {\em arXiv preprint arXiv:2612.05654}, 2026.
+
+\bibitem{tenorio2026lop3silicon}
+Marco~P. Tenorio-Esparza.
+\newblock Mechanized {Lean~4} specifications for zero-{VRAM} {GPU} bitwise
+  kernels and synthesizable \texttt{LUT3} {RTL}.
+\newblock MuTheta Lab Preprint, December 2026.
+
+\bibitem{tenorio2026mih1tqt}
+Marco~P. Tenorio-Esparza.
+\newblock {MIH1} and {TQT}: Zero-{LUT} trellis quantization with mechanized
+  {Lean~4} verification across {35B} to {1.1T} {MoE} models, December 2026.
+
+\bibitem{tenorio2026splatkv}
+Marco~P. Tenorio-Esparza.
+\newblock {Splat-KV}: What works and fails in training-free long-context {KV}
+  compression -- 8k {RULER}, matched causal controls, {Lean~4} covariance
+  bounds, and two-tier page routing, December 2026.
+
+\bibitem{tseng2024qtip}
+Albert Tseng, Qingyao Sun, David Hou, and Christopher~De Sa.
+\newblock {QTIP}: Quantization with trellises and incoherence processing.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2024.
+
+\bibitem{xiao2024streamingllm}
+Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
+\newblock Efficient streaming language models with attention sinks.
+\newblock In {\em International Conference on Learning Representations (ICLR)},
+  2024.
+\newblock arXiv:2309.17453.
+
+\bibitem{sealkv2026}
+Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
+\newblock {SealKV}: Accurate low-bit {KV} compression for faster {LLM}
+  inference.
+\newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
+
+\bibitem{yu2022orca}
+Gyeong-In Yu, Joo~Seong Jeong, Geon-Woo Kim, Soojeong Kim, and Byung-Gon Chun.
+\newblock Orca: A distributed serving system for transformer-based generative
+  models.
+\newblock In {\em 16th USENIX Symposium on Operating Systems Design and
+  Implementation (OSDI)}, pages 521--538, 2022.
+
+\end{thebibliography}

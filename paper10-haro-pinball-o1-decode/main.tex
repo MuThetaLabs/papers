@@ -1,0 +1,560 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\emergencystretch=3em
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{ink}{HTML}{1F2933}
+\definecolor{muted}{HTML}{52606D}
+\definecolor{tealaccent}{HTML}{0F766E}
+\definecolor{ochre}{HTML}{B45309}
+\definecolor{alertred}{HTML}{B91C1C}
+\definecolor{sandbg}{HTML}{F8F6F2}
+\definecolor{panelborder}{HTML}{CBD2D9}
+\definecolor{softteal}{HTML}{E6F4F1}
+\definecolor{softochre}{HTML}{FEF3C7}
+\definecolor{softred}{HTML}{FEE2E2}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+
+\title{Bounded-Depth $O(\log_{16} L)$ Context Screening, \texttt{0xEB} Host-KV Hysteresis, and Lock-Free On-GPU Particle Scheduling for Hybrid MoE Serving}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Serving hybrid Mixture-of-Experts (MoE) language models across multi-million-token contexts exposes two coupled bottlenecks: linear key-value (KV) page scanning with PCIe host-RAM cache churn, and lockstep barrier stalls behind long-context or cold-expert stragglers.
+We present a target serving architecture and staged evaluation separating live engine integration, standalone zero-spill CUDA and Metal kernel surrogates, and constructive Lean~4 specifications.
+In live hybrid MoE serving on a 250~W RTX~3090 with intact BF16 vision and zero OS swaps, integrating two-level \texttt{0xEB} Coda-sticky \texttt{LOP3.LUT} screening cures raw one-bit 4M cache churn, lifting decode by 20.5\% to 205.44~tok/s at a 70.07\% host-KV hit rate; companion live endpoints serve 2M context on consumer Turing and 1M zero-swap context with intact BF16 vision on Apple M4 (with multi-minute cold prefills).
+In separate standalone synthetic CUDA kernel surrogates, bounded-depth $O(\log_{16} L)$ screening (at most six hops) maintains near-constant step latency up to one billion tokens before an empirical 64~MiB PCIe cliff, \textsc{Haro-Pinball} wavefronts reduce fast-CTA head-of-line latency by $7.74\times$--$7.80\times$, and \textsc{Haro-Coda} cuts batched host-KV transfers by $4.00\times$.
+Twelve constructive Lean~4 specification suites (618 declarations, zero \texttt{sorry}, zero \texttt{Classical.choice}) verify abstract mathematical models rather than GPU code; standalone kernels exclude vision passes, and multi-layer engine integration plus matched-BF16 public quality sweeps remain open follow-up work.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Serving hybrid linear-recurrent and sparse-attention Mixture-of-Experts (MoE) language models on single consumer or workstation GPUs has pushed working contexts into the multi-million-token regime~\cite{kwon2023vllm,deepseek2024v2,tenorio2026splatkv}.
+Once active model weights and native multimodal encoders occupy most of a 12--24~GB device, sustaining interactive decode across long contexts and concurrent requests degrades along two distinct axes.
+
+First, \emph{memory-hierarchy scaling fails on two fronts}: scanning floating-point KV page summaries grows linearly with context length $L$, while offloading cold KV pages to host RAM exposes decode latency to PCIe Gen4 round trips whenever the selected page set oscillates from token to token~\cite{dao2022flashattention,xiao2024streamingllm}.
+Even replacing floating-point scans with single-cycle one-bit \texttt{LOP3.LUT} XNOR pre-scoring triggers a severe failure mode at 4M context: small step-to-step flips in near-zero query coordinates churn the top-$k$ host-KV page set, collapsing GPU host-cache reuse over PCIe and lowering end-to-end decode throughput despite cutting scan latency~\cite{tenorio2026lop3silicon}.
+
+Second, \emph{iteration-level lockstep batching couples fast and slow streams behind global synchronization barriers}~\cite{yu2022orca,agrawal2024sarathi}.
+When short prompts share a batch with multi-million-token contexts or cold expert fetches, every stream stalls at layer barriers until the slowest stream completes attention and weight loading.
+Host-side preemption reintroduces launch overhead and fragments expert weight loads across streaming multiprocessors (SMs).
+
+This paper addresses both bottlenecks through a staged systems design inside Haro Engine, drawing an explicit boundary between what is integrated into our live production server today and what is evaluated as standalone zero-spill kernel surrogates or abstract Lean~4.36.0 specifications~\cite{demoura2021lean4,nvidia_ptx_isa}.
+Our contributions are fourfold:
+\begin{itemize}
+ \item \textbf{Live Host-KV Hysteresis and Two-Level Screening (Sections~\ref{sec:arch} and~\ref{sec:eval-live}).} We integrate \texttt{0xEB} Coda-sticky hysteresis into live 35B hybrid MoE serving, eliminating raw one-bit 4M host-KV churn on a 250~W RTX~3090 while documenting single-trial variance, minor regressions at 256K and 1M~$C{=}2$, and full cold-prefill latencies across RTX~3090, RTX~2060, and zero-swap Apple M4.
+ \item \textbf{Bounded-Depth Screening, Haro-Pinball, and Haro-Coda Kernel Surrogates (Sections~\ref{sec:arch} and~\ref{sec:eval-crossarch}--\ref{sec:eval-fabric}).} We characterize standalone zero-spill CUDA and Metal microbenchmarks for depth-6 ($\le 6$-hop) tree screening up to 1B tokens, the empirical 64~MiB PCIe miss cliff, lock-free wavefront head-of-line separation (\textsc{Haro-Pinball}), exact four-term sign-magnitude two-bit \texttt{LOP3.LUT} pruning, batched host-KV transfer amortization (\textsc{Haro-Coda}), and double-buffered \texttt{.hctx} consolidation, explicitly distinguishing synthetic kernel surrogates from full end-to-end serving.
+ \item \textbf{Constructive Formal Verification Corpus with Explicit TCB (Section~\ref{sec:formal}).} We machine-check 618 constructive declarations across twelve core suites (24 modules, zero \texttt{sorry}, zero \texttt{Classical.choice}, 100\% \texttt{leanchecker -v} replay), explicitly separating abstract mathematical specifications from unverified GPU code and distinguishing structural theorems from concrete regression checks.
+ \item \textbf{Transparent Operating Boundaries and Negative Results (Section~\ref{sec:limits}).} We document bitwise tree saturation on balanced random keys, empirical PCIe and swap walls, L2-cache residency in synthetic dual-codec microbenchmarks, single-trial statistical limits, and open matched-BF16 public quality evaluations.
+\end{itemize}
+
+% ==============================================================================
+\section{Target Architecture and Component Algorithms}
+\label{sec:arch}
+% ==============================================================================
+
+Our target architecture separates per-token compute from context-length storage across four subsystems: bounded-depth bitwise KV screening with \texttt{0xEB} hysteresis, lock-free on-GPU particle-queue dispatch (\textsc{Haro-Pinball}), speculative host-KV transfer amortization (\textsc{Haro-Coda}), and copy-on-write working-memory consolidation (\texttt{.hctx}).
+Figure~\ref{fig:pinball-arch} distinguishes components currently integrated into live \texttt{haro-server} execution from components evaluated as standalone synthetic kernel surrogates or formal models.
+
+\subsection{Bounded-Depth \texorpdfstring{$O(\log_{16} L)$}{O(log16 L)} Screening and \texttt{0xEB} Coda-Sticky Reuse}
+\label{sec:arch-lop3}
+
+Each 64-token KV page stores a compact 256-bit (32-byte) sign signature alongside its quantized payload~\cite{tenorio2026lop3silicon}.
+Organizing leaf pages into a $b=16$ Barnes-Hut hierarchy~\cite{barnes1986hierarchical} summarizes each super-page with a bitwise union mask $M_{\mathrm{or}} = \bigvee_i s_i$ and a bitwise intersection mask $M_{\mathrm{and}} = \bigwedge_i s_i$.
+For a query sign word $q$, a single PTX \texttt{lop3.b32} instruction with immediate \texttt{0xC5} computes $(q \land M_{\mathrm{or}}) \lor (\neg q \land \neg M_{\mathrm{and}})$, whose population count upper-bounds the XNOR match count (\texttt{0xC3}) of every enclosed leaf page with zero false negatives.
+Because $16^6 = 16{,}777{,}216 > 15{,}625{,}000$ leaves, descending from root to leaves across one billion tokens requires at most \emph{six} $b=16$ hops (complexity $O(\log_{16} L)$, up to 1.073B tokens).
+
+\paragraph{Bitwise Saturation Regime on Balanced Random Keys.}
+An important algorithmic boundary governs deep bitwise summaries.
+For balanced i.i.d.\ 256-bit sign vectors ($p = 0.5$) at fan-out $b=16$, each bit of $M_{\mathrm{or}}$ equals~1 with probability $1 - 2^{-16} = 0.999985$ at depth~1 and $1 - 2^{-256} \approx 1$ at depth~2 (while $M_{\mathrm{and}}$ collapses to zero).
+Once $(M_{\mathrm{or}}, M_{\mathrm{and}}) = (\texttt{0xFFFFFFFF}, \texttt{0x00000000})$, opcode \texttt{0xC5} evaluates to \texttt{0xFFFFFFFF} for every query, eliminating pruning and reverting traversal to $O(L)$.
+Achieving sub-linear pruning past depth~2 therefore requires either strong intra-subtree key coherence (e.g., spatial clustering or salience-grouped pages) or low-dimensional bounding spheres, whereas live 4M serving avoids deep saturation by operating a two-level fan-out-64 index with a hard \texttt{super\_topk = 128} cap (trading Theorem~\ref{thm:o1-cliff}'s zero-FN guarantee for fixed scan cost).
+
+\paragraph{Curing Host-KV Churn via Per-Coordinate \texttt{0xEB} Hysteresis.}
+In live 4M-token serving on a 24~GB RTX~3090, 56.3\% of KV pages (6,738.9 of 11,970.0~MiB) reside in host RAM over PCIe Gen4.
+Under raw one-bit screening, near-zero query coordinates flip signs between consecutive tokens, oscillating borderline pages out of the GPU-side Coda cache and inducing redundant PCIe transfers.
+We replace leaf XNOR (\texttt{0xC3}) with PTX opcode \texttt{0xEB} applied per coordinate $i$:
+\begin{equation}
+\label{eq:lop3-eb}
+f_{\texttt{0xEB}}(q_i, s_i, c_i) \;=\; \neg(q_i \oplus s_i) \lor c_i,
+\qquad
+c_i \;=\; \mathbb{I}[\text{resident}] \land \mathbb{I}[|q_i| \le \varepsilon_{\mathrm{dz}}].
+\end{equation}
+Two regimes follow directly from Eq.~\eqref{eq:lop3-eb}.
+If $c_i = 0$ (any cold page, or any non-dead-zone coordinate on a hot page), $f_{\texttt{0xEB}}$ reduces identically to \texttt{0xC3} leaf similarity with zero extra weight VRAM.
+If $c_i = 1$ uniformly across all $D$ coordinates, a resident page saturates at ceiling score $D$ and cannot be evicted (a pure cache-pinning limit formalized in Section~\ref{sec:formal}).
+Gating $c_i$ by the per-coordinate dead-zone predicate $|q_i| \le \varepsilon_{\mathrm{dz}}$ protects only ambiguous near-zero coordinates on already-hot pages, preventing jitter-driven eviction while still allowing a genuinely stronger cold page to overtake it on decisive coordinates.
+In our live 4M server evaluation, dead-zone masking, \texttt{0xEB} residency, super-page hysteresis, and calibrated Stage-3 margins were enabled jointly alongside optional \texttt{LDG.E.EF} cache-streaming hints (\texttt{--l2-evict-first 1}); isolating each sub-component via controlled ablations remains open work.
+
+\paragraph{Exact Four-Term Sign-Magnitude Two-Bit Upper Bound.}
+Extending one-bit signatures to two-bit sign-magnitude encodings $(q_s, q_m) \mapsto \mathrm{sign}(q_s)(1 + 2 q_m) \in \{-3, -1, +1, +3\}$ cuts decoy expansions while keeping an $8.0\times$ bandwidth reduction versus FP16 keys.
+During Lean formalization (Section~\ref{sec:formal}), the prover refuted a naive two-instruction \texttt{0xC5}+\texttt{0x80} surrogate via the counterexample $(q, k) = (+1, +3) \Rightarrow 1 < 3$, which dropped matching target pages.
+Evaluating the exact four-term bilinear upper bound $s_h + 2(q_m \land s_h) + 2(M_{\mathrm{or},m} \land s_h) + 4(q_m \land M_{\mathrm{or},m} \land s_h)$, where $s_h = \texttt{0xC5}(q_s, M_{\mathrm{or},s}, M_{\mathrm{and},s})$, restores 0\% false negatives while eliminating 100.0\% of decoy super-pages at 1.6\% sparse outlier density and 94.53\% on standalone L4 silicon (93.74\% in CPU controls) at 3.1\% dense outlier saturation.
+
+\subsection{Haro-Pinball: Lock-Free On-GPU Particle-Queue Scheduler Design}
+\label{sec:arch-pinball}
+
+To decouple short decode streams from long-context or cold-expert stragglers without host barriers, \textsc{Haro-Pinball} models each active sequence as a \emph{particle} traversing a 40-layer directed acyclic graph (DAG) inside a persistent GPU wavefront.
+Three primitives form the proposed control plane:
+\begin{enumerate}
+ \item \textbf{Register-Resident Queue Masking:} Readiness across 32 work queues is evaluated in three register cycles using \texttt{LOP3.LUT} opcodes \texttt{0xEA} (deadline override), \texttt{0x80} (three-way conjunction), and \texttt{0xCA} (branchless multiplexer) with 0~B of shared-memory tables.
+ \item \textbf{Warp-Level Expert Coalescing:} Threads in a warp execute \texttt{\_\_match\_any\_sync} over routed expert IDs so matching lanes share a single coalesced weight fetch, reducing cold-expert reloads by $1/m$ for $m$ matching particles.
+ \item \textbf{Strict Layer-Monotonic Progression with Bounded Aging:} Advancing strictly from layer $l$ to $l+1$ forbids cyclic lock dependencies, while a per-stream age counter triggers priority promotion once wait reaches $D_{\mathrm{age}} = 6$.
+\end{enumerate}
+In this paper, \textsc{Haro-Pinball} is evaluated through standalone synthetic CUDA microbenchmarks (Section~\ref{sec:eval-crossarch}) rather than live multi-layer serving inside \texttt{haro-server}.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize,
+  >=Stealth,
+  node distance=6mm and 11mm,
+  livebox/.style={draw=tealaccent, very thick, rounded corners=3pt, fill=softteal, text=ink, align=center, inner sep=4pt, minimum height=10mm},
+  surrbox/.style={draw=ochre, thick, dashed, rounded corners=3pt, fill=softochre, text=ink, align=center, inner sep=4pt, minimum height=10mm},
+  formbox/.style={draw=muted, thick, dotted, rounded corners=3pt, fill=sandbg, text=ink, align=center, inner sep=4pt, minimum height=10mm},
+  labeltxt/.style={font=\scriptsize, text=muted}
+]
+  % Left column: incoming streams
+  \node[formbox, minimum width=26mm] (fast) {Fast Streams\\(Short Context)};
+  \node[formbox, below=4mm of fast, minimum width=26mm] (slow) {Long / Cold Streams\\(4M Live / 1B Tree)};
+
+  % Top row: Pinball scheduler (standalone surrogates + formal model)
+  \node[surrbox, right=8mm of $(fast.east)!0.5!(slow.east)$, minimum width=35mm, minimum height=22mm] (disp) {\textbf{Hardware \texttt{LOP3.LUT}}\\32-Queue Dispatcher\\(\texttt{0xEA}/\texttt{0x80}/\texttt{0xCA})\\[2pt]Aging Counter $D_{\mathrm{age}}{=}6$};
+  \node[surrbox, right=15mm of disp, minimum width=35mm, minimum height=22mm] (coal) {\textbf{Warp Expert Coalescer}\\\texttt{\_\_match\_any\_sync}\\$4.0\times$ Warp Coalescing\\[2pt]40L Monotonic Surrogate};
+  \node[formbox, right=15mm of coal, minimum width=35mm, minimum height=22mm] (exec) {Target Persistent\\MoE + Attention\\(Integration Open)};
+
+  % Bottom row: Memory & paging plane (live 0xEB vs standalone surrogates)
+  \node[livebox, below=9mm of disp, minimum width=36mm, minimum height=15mm] (lop3kv) {\textbf{LIVE: 2-Level Screener}\\\texttt{0xEB} Coda-Sticky\\(4M 3090 / 2M 2060 / 1M M4)};
+  \node[surrbox, below=9mm of coal, minimum width=36mm, minimum height=15mm] (coda) {\textbf{Haro-Coda Surrogate}\\Speculative $\tau$-Batch H2D\\($4.00\times$ PCIe Cut)};
+  \node[surrbox, below=9mm of exec, minimum width=35mm, minimum height=15mm] (hctx) {\textbf{Sleep \texttt{.hctx} Surrogate}\\\texttt{0xC5} Monotone Merge\\Double-Buf CoW Swap};
+
+  % Arrows
+  \draw[->, thick, muted] (fast.east) -- ++(4mm,0) |- ($(disp.west)+(0,4.5mm)$);
+  \draw[->, thick, ochre] (slow.east) -- ++(4mm,0) |- ($(disp.west)+(0,-4.5mm)$);
+  \draw[->, thick, ochre, dashed] (disp.east) -- node[above, labeltxt]{surrogate} (coal.west);
+  \draw[->, thick, muted, dotted] (coal.east) -- node[above, labeltxt]{target} (exec.west);
+
+  % Feedback loop
+  \draw[->, dotted, muted] (exec.north) -- ++(0,4.5mm) -| node[pos=0.25, above, labeltxt]{proposed layer $l \rightarrow l{+}1$ (formal DAG model; live multi-layer integration open)} (disp.north);
+
+  % Vertical links
+  \draw[<->, thick, tealaccent] (disp.south) -- (lop3kv.north);
+  \draw[<->, thick, ochre, dashed] (coal.south) -- (coda.north);
+  \draw[<->, thick, muted, dotted] (lop3kv.east) -- (coda.west);
+  \draw[<->, thick, muted, dotted] (coda.east) -- (hctx.west);
+  \draw[->, thick, muted, dotted] (hctx.north) -- (exec.south);
+
+  % Explicit scope legend strip below
+  \node[livebox, minimum height=5.5mm, minimum width=38mm, below=5.5mm of lop3kv, font=\scriptsize] (leg1) {Solid Teal: Live in \texttt{haro-server}};
+  \node[surrbox, minimum height=5.5mm, minimum width=44mm, right=4mm of leg1, font=\scriptsize] (leg2) {Dashed Ochre: Standalone Kernel Surrogate};
+  \node[formbox, minimum height=5.5mm, minimum width=38mm, right=4mm of leg2, font=\scriptsize] (leg3) {Dotted Slate: Formal / Target Link};
+\end{tikzpicture}%
+}
+\caption{Target serving architecture with explicit implementation boundaries. Only two-level \texttt{0xEB} Coda-sticky screening (solid teal) runs inside live end-to-end \texttt{haro-server} today. \textsc{Haro-Pinball} dispatch, warp coalescing, \textsc{Haro-Coda} $\tau$-batching, and CoW \texttt{.hctx} consolidation (dashed ochre) are evaluated as separate standalone synthetic CUDA kernel surrogates; dotted links denote formal target composition not yet wired into one live runtime.}
+\label{fig:pinball-arch}
+\end{figure}
+
+\subsection{Haro-Coda Transfer Amortization and Sleep-Consolidated \texttt{.hctx}}
+\label{sec:arch-coda}
+
+When a request misses the GPU KV cache and reads cold KV pages across PCIe, performing one host sweep per generated token binds decode speed to PCIe bandwidth.
+\textsc{Haro-Coda} couples speculative drafting~\cite{leviathan2023speculative} with host-KV paging: a drafter proposes $\tau$ candidate tokens, and the target verifies all $\tau$ positions against one fetched host-KV sweep.
+Under ideal acceptance ($\alpha = 1.0$, ignoring drafter and MoE compute), host-KV PCIe bytes per verified token scale as
+\begin{equation}
+\label{eq:coda-amort}
+C_{\mathrm{pcie}}(\tau) \;=\; \frac{C_{\mathrm{pcie}}(1)}{\tau},
+\end{equation}
+while standard rejection sampling preserves the unmodified target distribution.
+Fairness between fast and paged streams is modeled via alternating two-stream scheduling in our formal specification and host test harness rather than a GPU-resident Deficit Round-Robin scheduler.
+
+For long-lived sessions, background \emph{Sleep Consolidation} compacts archived context blocks into \texttt{.hctx} snapshots under two invariants: (1) super-page merges use exact \texttt{0xC5} union/intersection bounds rather than lossy majority voting, preventing upper-bound violations; and (2) publishing a consolidated snapshot atomically swaps a double-buffered copy-on-write (CoW) root pointer rather than mutating live state in place.
+
+\subsection{Multi-Tenant and Giant-MoE Fabric Primitives}
+\label{sec:arch-fabric}
+
+Four companion standalone primitives target multi-tenant swarms and 748B-scale MoE models:
+\begin{itemize}
+ \item \textbf{NSP-Swarm Copy-on-Write Prefix Branching:} Shares immutable prompt KV pages across $K=16$ parallel reasoning branches and halts diverged branches with \texttt{LOP3.LUT 0x10} masks without cross-branch bleed.
+ \item \textbf{Virtual \texttt{PTE-Tuning}:} Switches per-tenant adapter pages via 64~KiB virtual page-table entries without mutating read-only base weights ($W_0$).
+ \item \textbf{Hysteresis Three-Tier QoS and Asymmetric Context Pools:} Applies dual-threshold admission hysteresis to stop burst thrashing while packing heterogeneous session shapes (such as one 1M stream alongside seven 64K streams) with disjoint scratch-buffer aliasing.
+ \item \textbf{Dual-Codec Giant-MoE Tiering:} Pairs two-bit zero-LUT \texttt{MIH1}~\cite{tenorio2026mih1tqt} for cold routed experts with 4-bit per-128-group scalar quantization for the hottest $H=96$ of $E=384$ experts per layer, promoted across double-buffered epoch fences.
+\end{itemize}
+
+% ==============================================================================
+\section{Constructive Formal Verification in Lean~4.36.0}
+\label{sec:formal}
+% ==============================================================================
+
+Lock-free scheduling rules, hierarchical pruning bounds, and buffer-aliasing schemes fail easily on signed boundary cases or off-by-one overlaps.
+Drawing on proof-carrying code~\cite{necula1997pcc} and mechanized GPU modeling~\cite{tensorlean2026}, we formalize the abstract mathematical invariants of our design in Lean~4.36.0~\cite{demoura2021lean4}.
+
+\paragraph{Trusted Computing Base (TCB) and Scope of Declarations.}
+We state the TCB explicitly: Lean~4.36.0 verifies \emph{abstract mathematical specifications} written over \texttt{Nat}, \texttt{Int}, and \texttt{Bool}.
+\emph{Zero lines of CUDA C++, PTX, SASS, Apple Metal MSL, or \texttt{haro-server} C++ are formally verified.}
+Equivalence between the Lean specifications and compiled GPU binaries rests on manual translation, compiler spill audits, and empirical CPU/GPU differential testing.
+All 24 Lean modules across the twelve core suites scoped to this paper compile with zero \texttt{sorry}, zero \texttt{native\_decide}, zero custom axioms, 100\% \texttt{leanchecker -v} replay, and exclusively constructive axioms $\{\texttt{Quot.sound}, \texttt{propext}\}$ (zero \texttt{Classical.choice}).
+Across those 24 modules, the 618 checked declarations (382 positive + 236 inversion-rejected) combine substantive structural safety, monotonicity, and algebraic theorems with concrete arithmetic regression assertions and negated boundary checks (\texttt{by decide}), backed by 518,000 positive and 65,200 fault-injected CPU controls (zero escapes).
+
+\begin{theorem}[\texttt{0xEB} Boolean Identity, Residency Pinning, and Dead-Zone Guard]
+\label{thm:coda-sticky}
+For scalar Boolean inputs $q, s, c \in \{0,1\}$, the truth table $\mathrm{lop3}(q, s, c, \texttt{0xEB})$ equals $\neg(q \oplus s) \lor c$ (applied lane-wise across 32-bit PTX words with 0~B weight VRAM).
+For cold inputs ($c = 0$), $\mathrm{lop3}(q, s, 0, \texttt{0xEB}) = \mathrm{lop3}(q, s, 0, \texttt{0xC3})$.
+Setting $c = 1$ uniformly across all $D$ coordinates pins a page's score to ceiling $D$; restricting $c_i$ to coordinates satisfying $|q_i| \le \varepsilon_{\mathrm{dz}}$ suppresses jitter flips on dead-zone coordinates while preserving \texttt{0xC3} discrimination elsewhere.
+\end{theorem}
+
+\begin{theorem}[Bounded-Depth $O(\log_{16} L)$ Screening and PCIe Miss Cliff]
+\label{thm:o1-cliff}
+Let $T_{\mathrm{moe}}$ be the per-token MoE compute window, $T_{\mathrm{page,pcie}}$ the PCIe transfer latency per missed KV page, $u_{\mathrm{miss}} \in \mathbb{N}$ the missed page count per step, and $T_{\mathrm{scan}}(L) \le c_{\mathrm{hop}} \lceil \log_{16}(L/64) \rceil$ the $b=16$ hierarchical scan cost.
+For every context length $L \le 16^6 \cdot 64 = 1{,}073{,}741{,}824$ ($>1\text{B}$ tokens), tree descent requires at most six hops.
+Defining $u_{\mathrm{miss,crit}} = \lfloor T_{\mathrm{moe}} / T_{\mathrm{page,pcie}} \rfloor$, whenever $u_{\mathrm{miss}} \le u_{\mathrm{miss,crit}}$, asynchronous overlap bounds step latency by $T_{\mathrm{step}}(L) \le T_{\mathrm{moe}} + c_{\mathrm{hop}} \lceil \log_{16}(L/64) \rceil$ (near-constant whenever $6 c_{\mathrm{hop}} \ll T_{\mathrm{moe}}$).
+Conversely, at $u_{\mathrm{miss}} = u_{\mathrm{miss,crit}} + 1$, PCIe transfer strictly exceeds the compute window and enters a linear cliff.
+\end{theorem}
+
+\begin{theorem}[Abstract 40-Layer Monotonic Pinball DAG Model]
+\label{thm:pinball-dag}
+In the abstract particle transition model, enforcing strict layer-monotonic transitions ($l \to l+1$) excludes circular dependencies across all 40 layers, sequential integer-map reduction preserves 0-ULP equivalence across dispatch orders, and per-stream aging counters promote waiting entries once wait reaches $D_{\mathrm{age}} = 6$ (GPU CTA occupancy and warp scheduling lie outside the Lean TCB).
+\end{theorem}
+
+\begin{theorem}[Exact Four-Term Sign-Magnitude Two-Bit \texttt{LOP3.LUT} Upper Bound]
+\label{thm:two-bit-bilinear}
+Under sign-magnitude two-bit encoding $(q_s, q_m) \mapsto \mathrm{sign}(q_s)(1 + 2 q_m) \in \{-3,-1,+1,+3\}$, a naive two-instruction \texttt{0xC5}+\texttt{0x80} bound is unsound, witnessed by $(q, k) = (+1, +3)$ yielding $1 < 3$.
+Evaluating the exact four-term bound $s_h + 2(q_m \land s_h) + 2(M_{\mathrm{or},m} \land s_h) + 4(q_m \land M_{\mathrm{or},m} \land s_h)$ with $s_h = \texttt{0xC5}(q_s, M_{\mathrm{or},s}, M_{\mathrm{and},s})$ guarantees 0\% false negatives over every enclosed leaf at $1/8$ of FP16 key bandwidth.
+\end{theorem}
+
+\begin{table}[t]
+\centering
+\caption{Core Lean~4.36.0 constructive specification corpus scoped to this architecture (618 declarations across 12 suites / 24 modules, combining structural theorems and concrete inversion/regression checks). Zero \texttt{sorry}, zero \texttt{Classical.choice}, 100\% \texttt{leanchecker -v} replay; GPU code lies outside the Lean TCB.}
+\label{tab:lean-corpus}
+\begin{fittable}
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Formal Specification Suite (2 Modules Each) & Positive & Refuted & CPU Controls (Pos/Fault) & Key Machine-Checked Model Invariants \\
+\midrule
+1. Bounded-Depth Curve \& \textsc{Haro-Pinball} & 26 & 16 & 42,000 / 5,200 & $\le 6$ hops to 1B; $u_{\mathrm{miss,crit}}$ cliff; 0-ULP int map \\
+2. \textsc{NSP-Swarm} CoW \& Virtual \texttt{PTE-Tuning} & 30 & 20 & 42,000 / 5,200 & $13.00\times$ CoW savings; 0 bleed; read-only $W_0$ \\
+3. \texttt{0xEB} Coda-Sticky \& Deterministic Reduce & 32 & 20 & 44,000 / 5,600 & Scalar \texttt{0xEB} truth table; dead-zone; 2-stage det. \\
+4. 748B Dual-Codec \& Asymmetric Scratch Pool & 32 & 20 & 44,000 / 5,600 & 40/40 byte conservation; 0 torn reads; $5.57\times$ pool \\
+5. \textsc{Haro-Coda} Batching \& Sleep \texttt{.hctx} & 32 & 20 & 44,000 / 5,600 & $C_{\mathrm{pcie}}(\tau) = C_{\mathrm{pcie}}(1)/\tau$; 2-way fair; CoW swap \\
+6. 40-Layer Pinball DAG \& 2-Bit Bilinear KV & 34 & 20 & 42,000 / 5,200 & $D_{\mathrm{age}}{=}6$ aging bound; exact 4-term bilinear 0\% FN \\
+7. 748B Expert Union \& $C_{120}(L)$ Pareto Law & 32 & 20 & 44,000 / 5,600 & $7.12\times$ union ($k{=}8$ model); $C_{120}(64\text{K}) = C_{120}(4\text{M})$ \\
+8. 3-Stream Overlap \& 1B Safe Online Softmax & 32 & 20 & 44,000 / 5,600 & 0 RAW/WAR/WAW races; $1.67{\times}10^{-16}$ err; Split-K \\
+9. SQNR-Margin Zero-Flip \& Tree Integrity Model & 34 & 20 & 42,000 / 5,200 & $2\varepsilon_q < \Delta \Rightarrow 0$ flips; 6-hash structural model \\
+10. Multi-GPU Ring \& Thermal Governor & 32 & 20 & 44,000 / 5,600 & $3.76\times$ KV shard cut; $\le 83^{\circ}$C contraction \\
+11. CRDT \texttt{.hctx} Merge \& Adaptive Draft Tree & 32 & 20 & 44,000 / 5,600 & Permutation-inv. root; $10^5\times$ page delta; $\tau^*$ opt. \\
+12. Parallel Five-Trit \& 256-Tenant Isolation & 34 & 20 & 42,000 / 5,200 & 1-cycle 243/243 unpack; 20\% cut; $2.72{\times}10^6\times$ clone cut \\
+\midrule
+\textbf{Total (24 Constructive Lean Modules)} & \textbf{382} & \textbf{236} & \textbf{518,000 / 65,200} & \textbf{618 declarations, 0 \texttt{sorry}, 0 \texttt{Classical.choice}} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Table~\ref{tab:lean-corpus} summarizes the twelve core formal suites.
+Beyond Theorems~\ref{thm:coda-sticky}--\ref{thm:two-bit-bilinear}, Suites~7--12 specify four auxiliary analytical models whose end-to-end GPU integrations remain open follow-up work:
+\begin{itemize}
+ \item \textbf{Multi-User Pareto and Giant-MoE Union Models:} Suite~7 models constant maximum concurrency at $\ge 120$~tok/s/stream ($C_{120}(64\text{K}) = C_{120}(4\text{M})$) with a $\ge 1{,}400$~MiB BF16 vision reserve, plus $7.12\times$ cold expert-union amortization assuming $k=8$ active experts per token (whereas our packed 748B target checkpoint uses $k=6$).
+ \item \textbf{Overlap, Softmax, and Thermal Envelopes:} Suites~8 and~10 formalize $l \bmod 2$ three-stream ping-pong race freedom, exact low-bit integer accumulator overflow boundaries, and closed-loop $\le 83.0^{\circ}$C thermal contraction below the $87.0^{\circ}$C embedded-controller latch point.
+ \item \textbf{Algebraic Tree Integrity and CRDT Delta Merge:} Suites~9 and~11 model $b=16$ depth-6 structural integrity (six proof hashes over 1.073B tokens without hashing weight files) and join-semilattice delta sync ($10^4\times$--$10^5\times$ reduction over 100M--1B \emph{pages} when $\Delta \le 10{,}000$), alongside adaptive speculative stopping $\tau^*$. Crucially, the Lean modules instantiate an algebraic rolling hash modulo $10^9{+}7$ to verify structural permutation invariance---not a cryptographic hash; production tamper resistance requires SHA-256 or BLAKE3.
+ \item \textbf{Five-Trit Unpack and Multi-Tenant Isolation:} Suite~12 proves a one-cycle, zero-dependency five-lane multiply-shift unpack for five-trit-per-byte encoding ($3^5 = 243$ codepoints, \texttt{uint16}-safe, 20.0\% storage cut vs.\ 2-bit ternary) and 256-tenant non-interference with zero-tail vocabulary alignment ($151{,}936 = 4{,}748 \times 32$).
+\end{itemize}
+
+% ==============================================================================
+\section{Experimental Methodology and Hardware Envelope}
+\label{sec:method}
+% ==============================================================================
+
+All measurements follow strict hardware caps, spill audits, and honest scope boundaries:
+\begin{itemize}
+ \item \textbf{Enforced Power, Thermal, and Swap Envelopes:} Desktop Ampere serving runs on a 24~GB NVIDIA RTX~3090 (\texttt{sm\_86}) locked to an enforced 250.00~W limit via \texttt{nvidia-smi -pl 250} (12,169 1~Hz NVML samples, zero cap breaches, max transient 251.42~W, peak temperature $71.0^{\circ}$C, exit VRAM 1.0~MiB, zero OS swaps across 20 cells). Edge Turing serving runs on a 12~GB NVIDIA RTX~2060 (\texttt{sm\_75}) at 125.0~W within a 150.0~W cap with zero cell swap-outs through 2M context (pushing to 4M~$C{=}1$ hits the 12~GB wall with 1,432 OS swap-out pages, 5,888~KiB). Apple Silicon runs on a 16~GB Mac Mini M4 (120~GB/s UMA) enforcing strictly zero OS swap-outs across all nine accepted cells and peak RSS $\le 11.5$~GiB (max 11.162~GiB). Standalone Ada kernels run on a 24~GB NVIDIA L4 (\texttt{sm\_89}). All live serving runs enforce a 131,072-token (128K) output limit.
+ \item \textbf{Live Serving vs.\ Standalone Surrogates:} Live end-to-end runs execute the full 35B hybrid MoE model (\texttt{Qwen4-35B-A3B}) with all \texttt{visual.*} encoder and projector weights untouched in BF16 (Native Vision intact). Live 4M RTX~3090 screening runs a two-level fan-out-64 index with a hard \texttt{super\_topk = 128} cap rather than zero-FN $b=16$ Barnes-Hut traversal. Standalone CUDA and Metal microbenchmarks isolate individual kernels and are explicitly marked \emph{Vision: not run (standalone kernel)}.
+ \item \textbf{Single-Trial Statistical Limitation:} Every live serving cell and standalone GPU sweep runs deterministically at $\text{seed} = 0, \text{repeat} = 1$ (with the standalone curve taking the median of three timed kernel repetitions inside one launch). Because live RTX~3090 arms use disjoint prompt seeds with varying completion lengths and $\pm 3\%$ cross-build baseline drift (224.41 vs.\ 217.08~tok/s at 1M~$C{=}1$), small deltas ($\le 3\%$) fall within single-trial variance; multi-repeat matched-prompt confidence intervals remain open work.
+ \item \textbf{Compiler Spill, Determinism, and Quality Scope:} All CUDA binaries and cubins are audited via \texttt{ptxas} and \texttt{cuobjdump} for zero \texttt{LDL}/\texttt{STL} register spills. This paper reports zero quality scores from internal lab diagnostics; full-dataset public quality evaluations with matched BF16 references remain open follow-up work~\cite{hsieh2024ruler}.
+\end{itemize}
+
+% ==============================================================================
+\section{Empirical Evaluation}
+\label{sec:eval}
+% ==============================================================================
+
+\subsection{Live End-to-End 35B Hybrid MoE Serving on RTX~3090, RTX~2060, and Apple M4}
+\label{sec:eval-live}
+
+We evaluate live end-to-end 35B hybrid MoE serving across 250.00~W RTX~3090, 125.0~W RTX~2060, and 16~GB Apple Mac Mini M4 with Native Vision (BF16) intact.
+SASS disassembly of the production \texttt{sm\_86} binary confirms 165 hot kernels with zero register spills, 170 emitted \texttt{LOP3.LUT} instructions (including 48 \texttt{0xEB} instances), 43 \texttt{LDG.E.EF} streaming loads, and zero cross-CTA \texttt{float32} atomics.
+Both 512/512 default-OFF greedy parity and 512/512 \texttt{Splat-KV ON} fresh-restart determinism pass on RTX~3090.
+
+\begin{table}[t]
+\centering
+\caption{Live end-to-end CUDA 35B hybrid MoE serving (\texttt{Qwen4-35B-A3B}, Native Vision BF16 intact, 131,072 output cap, $\text{seed}{=}0, \text{repeat}{=}1$). Earlier unsticky and current sticky builds are compared strictly against their own matched baselines. Bold marks highest throughput per matched operating point.}
+\label{tab:live-serving}
+\begin{fittable}
+\begin{tabular}{@{}lllrrrrr@{}}
+\toprule
+GPU (Cap) & Context, $C$ & Configuration & Cold TTFT & Scan ($\mu$s) & Coda Hit & Decode (tok/s) & Delta vs.\ Base \\
+\midrule
+RTX~3090 (250~W) & 4M, $C{=}1$ & Baseline (FP32, prior build) & --- & 786.25 & 63.30\% & 173.92 & --- \\
+RTX~3090 (250~W) & 4M, $C{=}1$ & Raw 1-bit \texttt{LOP3} (unsticky, prior) & --- & 238.97 & 26.61\% & 154.28 & $-11.3\%$ \\
+\midrule
+RTX~3090 (250~W) & 4M, $C{=}1$ & Baseline (FP32, sticky build) & 997.80~s & 774.89 & 67.87\% & 170.46 & --- \\
+RTX~3090 (250~W) & 4M, $C{=}1$ & \texttt{LOP3} + \texttt{0xEB} Coda-sticky & 996.32~s & 296.66 & 70.07\% & \textbf{205.44} & \textbf{+20.5\%} \\
+RTX~3090 (250~W) & 4M, $C{=}1$ & \texttt{0xEB} + \texttt{LDG.E.EF} L2-evict & 997.28~s & 299.12 & \textbf{70.78\%} & 203.39 & +19.3\% \\
+\midrule
+RTX~3090 (250~W) & 1M, $C{=}1$ & Base $\to$ \texttt{0xEB} sticky & --- & $1.79\times$ cut & --- & 217.08 $\to$ \textbf{223.51} & $+3.0\%$ \\
+RTX~3090 (250~W) & 256K, $C{=}1$ & Base $\to$ \texttt{0xEB} sticky & --- & $2.04\times$ cut & --- & \textbf{252.41} $\to$ 249.68 & $-1.1\%$ \\
+RTX~3090 (250~W) & 1M, $C{=}2$ & Base $\to$ \texttt{0xEB} sticky (per str.) & --- & $2.35\times$ cut & --- & \textbf{140.39} $\to$ 138.00 & $-1.7\%$ \\
+RTX~3090 (250~W) & 256K, $C{=}4$ & Base $\to$ \texttt{0xEB} sticky (agg.) & --- & $3.93\times$ cut & --- & 314.99 $\to$ \textbf{340.52} & \textbf{+8.1\%} \\
+\midrule
+RTX~2060 (125~W) & 2M, $C{=}1$ & 144~MiB Coda (det.\ \texttt{Splat-KV}) & 2,244.4~s & --- & --- & 58.62 $\to$ \textbf{75.16} & \textbf{+28.21\%} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Live end-to-end Apple Mac Mini M4 (16~GB UMA, 120~GB/s) 35B hybrid MoE serving with Native Vision (BF16) active and strictly zero OS swap-outs across all nine accepted cells.}
+\label{tab:live-m4}
+\begin{fittable}
+\begin{tabular}{@{}llllll@{}}
+\toprule
+Operating Point & Cold TTFT / Prefill & Warm T2 TTFT & Decode (tok/s) & Peak RSS / Swaps & Parity \& Active Controls \\
+\midrule
+64K HTTP + Vision & 15.11~s model load & --- & 27.60 text; 33.31 / 25.49 vis. & $\le 11.16$~GiB / 0 & 512/512 OFF parity (64K), 0 FP16 casts \\
+1M + BF16 Vision & 5,078.60~s (205.18~pp) & 2.079~s & 26.15 (T1) / 32.13 (T2) & 11.156~GiB / 0 & Spec.\ draft ($\tau{=}1.616$) + T2 gate (150) \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Tables~\ref{tab:live-serving} and~\ref{tab:live-m4} summarize live end-to-end serving:
+\begin{itemize}
+ \item \textbf{Curing Raw One-Bit Context Churn:} In the earlier unsticky build, raw one-bit \texttt{LOP3.LUT} screening cut 4M scan latency by $3.29\times$ (786.25 to 238.97~$\mu$s) but collapsed Coda hit rate from 63.30\% to 26.61\%, regressing decode by $-11.3\%$ (173.92 to 154.28~tok/s)~\cite{tenorio2026lop3silicon}. In the sticky build, \texttt{0xEB} hysteresis raises Coda hit rate from 67.87\% to 70.07\% ($3.34\times$ PCIe cut) while keeping a $2.61\times$ scan cut (774.89 to 296.66~$\mu$s), lifting 4M decode by $+20.5\%$ (170.46 to 205.44~tok/s, cold TTFT 996.32~s / 16.6~min, natural EOS). Adding \texttt{--l2-evict-first 1} achieves 299.12~$\mu$s scan ($2.59\times$ cut), 70.78\% Coda hit ($3.42\times$ PCIe cut), and 203.39~tok/s.
+ \item \textbf{Short-Context and Multi-Stream Trade-Offs:} At 256K~$C{=}1$ and 1M~$C{=}2$, \texttt{0xEB} stickiness shows slight single-trial regressions ($-1.1\%$ and $-1.7\%$), while $+3.0\%$ at 1M~$C{=}1$ sits within $\pm 3\%$ cross-build baseline variance (prior baseline 224.41~tok/s). At 1M~$C{=}2$, both arms remain above the 120~tok/s/stream target (140.39 and 138.00~tok/s/stream), whereas 256K~$C{=}4$ improves aggregate throughput by $+8.1\%$ (314.99 to 340.52~tok/s) but yields 85.13~tok/s/stream---explicitly \emph{below} the 120~tok/s/stream threshold.
+ \item \textbf{Consumer Turing and Unified-Memory Apple Silicon:} At 125.0~W on a 12~GB RTX~2060, a 144~MiB host-KV Coda cache lifts 2M decode by $+28.21\%$ (58.62 to 75.16~tok/s, cold TTFT 2,244.4~s / 37.4~min, 11.17~GiB VRAM, zero swaps through 2M), and fixed-order two-stage reductions hold 9,708/9,708 bit-exact \texttt{Splat-KV ON} tokens. On 16~GB Apple M4 (Table~\ref{tab:live-m4}), holding 1,042,008 tokens and Native Vision (BF16) resident simultaneously achieves 26.15~tok/s Turn-1 and 32.13~tok/s Turn-2 decode with 2.079~s warm Turn-2 TTFT inside 11.156~GiB RSS at strictly zero OS swap-outs---at the cost of an 84.6-minute (5,078.60~s) cold prefill and requiring speculative drafting ($\tau=1.616$) plus a Tier-2 relevance-score gate (threshold 150) to prevent runaway tails, with 512/512 default-OFF parity verified at 64K.
+\end{itemize}
+
+\subsection{Standalone Bounded-Depth \texorpdfstring{$O(\log_{16} L)$}{O(log16 L)} Curve, Haro-Pinball, and M4 Metal ISA}
+\label{sec:eval-crossarch}
+
+To characterize bounded-depth screening up to 1B tokens, wavefront scheduling, and cross-vendor Metal ISA kernels independently of live \texttt{haro-server}, we evaluate standalone zero-spill kernels across NVIDIA RTX~3090 (\texttt{sm\_86}), NVIDIA L4 (\texttt{sm\_89}), and Apple M4 Metal (\emph{Vision: not run on all standalone kernels}).
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize, >=Stealth]
+  % Left Panel: 64K -> 1B Bounded-Depth O(log_16 L) Step & Scan Curve (EXACT staircase)
+  \begin{scope}[xshift=0cm]
+    \node[anchor=west, font=\small\bfseries, text=ink] at (0.75,4.35) {(a) Bounded-Depth $O(\log_{16} L)$ Curve};
+    \draw[draw=panelborder, fill=sandbg] (0.8,0.6) rectangle (6.9,3.95);
+    \foreach \yval/\ylbl in {0/0.0, 1/1.0, 2/2.0, 3/3.0} {
+      \draw[draw=panelborder!60, densely dotted] (0.8, {0.6+\yval}) -- (6.9, {0.6+\yval});
+      \node[anchor=east, font=\scriptsize, text=muted] at (0.72, {0.6+\yval}) {\ylbl};
+    }
+    \node[rotate=90, anchor=center, font=\scriptsize, text=ink] at (0.05, 2.25) {Step / Scan Latency (ms)};
+    \foreach \x/\lbl in {1.20/64K, 2.28/256K, 3.36/1M, 4.44/4M, 5.52/100M, 6.60/1B} {
+      \draw[draw=muted] (\x, 0.6) -- (\x, 0.52);
+      \node[anchor=north, font=\scriptsize, text=muted] at (\x, 0.50) {\lbl};
+    }
+    \node[anchor=north, font=\scriptsize, text=ink] at (3.85, 0.12) {Context Length $L$ ($15{,}625\times$ span, 3--6 exact hops)};
+
+    % Calibrated synthetic MoE loop (2.503 ms)
+    \draw[dashed, muted, thick] (0.8, 3.103) -- (6.9, 3.103);
+    \node[anchor=north east, font=\scriptsize, text=muted] at (6.80, 3.05) {Calibrated loop 2.503 ms};
+
+    % Exact L4 sm_89 total step curve: 2.588, 2.600, 2.598, 2.627, 2.615, 2.599
+    \draw[very thick, tealaccent]
+      (1.20,3.188) -- (2.28,3.200) -- (3.36,3.198) -- (4.44,3.227) -- (5.52,3.215) -- (6.60,3.199);
+    \foreach \x/\y in {1.20/3.188, 2.28/3.200, 3.36/3.198, 4.44/3.227, 5.52/3.215, 6.60/3.199} {
+      \fill[tealaccent] (\x,\y) circle (2pt);
+    }
+    \node[anchor=south west, font=\scriptsize\bfseries, text=tealaccent] at (0.94, 3.30) {L4 Total: 2.588 $\to$ 2.599 ms ($1.0151\times$)};
+
+    % Exact unedited L4 scan_only_ms staircase: 0.0543, 0.0553, 0.0707, 0.0696, 0.1024, 0.1055
+    \draw[thick, ochre]
+      (1.20,0.6543) -- (2.28,0.6553) -- (3.36,0.6707) -- (4.44,0.6696) -- (5.52,0.7024) -- (6.60,0.7055);
+    \foreach \x/\y in {1.20/0.6543, 2.28/0.6553, 3.36/0.6707, 4.44/0.6696, 5.52/0.7024, 6.60/0.7055} {
+      \fill[ochre] (\x,\y) circle (1.7pt);
+    }
+    \node[anchor=south west, font=\scriptsize, text=ochre] at (0.95, 0.90) {L4 scan: 0.0543 $\to$ 0.1055 ms (0\% FN)};
+
+    % 3090 sm_86 scan note callout (strictly inside frame)
+    \node[anchor=south west, font=\scriptsize, text=ink, fill=white, draw=panelborder, rounded corners=2pt, inner sep=2.5pt] at (0.95, 1.56) {3090 \texttt{sm\_86}: 0.0205 $\to$ 0.0388 ms ($1.0076\times$)};
+  \end{scope}
+
+  % Right Panel: EXACT 9-Point Unedited PCIe Miss Cliff on L4 sm_89
+  \begin{scope}[xshift=8.70cm]
+    \node[anchor=west, font=\small\bfseries, text=ink] at (0.75,4.35) {(b) Raw PCIe Miss Cliff (L4 \texttt{sm\_89})};
+    \draw[draw=panelborder, fill=sandbg] (0.8,0.6) rectangle (6.95,3.95);
+    \foreach \yval/\ylbl in {0/0, 3/3, 6/6, 9/9, 12/12} {
+      \draw[draw=panelborder!60, densely dotted] (0.8, {0.6+0.25*\yval}) -- (6.95, {0.6+0.25*\yval});
+      \node[anchor=east, font=\scriptsize, text=muted] at (0.72, {0.6+0.25*\yval}) {\ylbl};
+    }
+    \node[rotate=90, anchor=center, font=\scriptsize, text=ink] at (0.06, 2.25) {Step Latency (ms)};
+    % Exact 9 unedited cliff_probe values: 0=2.632, 1=2.782, 4=2.633, 8=2.595, 16=2.610, 32=2.796, 64=5.522, 96=8.232, 128=10.966
+    \foreach \x/\h/\lbl/\col in {
+      1.15/2.632/0/tealaccent,
+      1.83/2.782/1/tealaccent,
+      2.51/2.633/4/tealaccent,
+      3.19/2.595/8/tealaccent,
+      3.87/2.610/16/tealaccent,
+      4.55/2.796/32/ochre,
+      5.23/5.522/64/alertred,
+      5.91/8.232/96/alertred,
+      6.59/10.966/128/alertred%
+    } {
+      \fill[\col!80] (\x-0.22, 0.6) rectangle (\x+0.22, {0.6+0.25*\h});
+      \node[anchor=north, font=\scriptsize, text=muted] at (\x, 0.50) {\lbl};
+    }
+    \node[anchor=north, font=\scriptsize, text=ink] at (3.87, 0.12) {Per-Step PCIe Miss Volume $u_{\mathrm{miss}}$ (MiB)};
+    % Ratio labels relative to 0 MiB = 2.632 ms
+    \draw[thick, tealaccent] (0.98, 1.56) -- (4.06, 1.56);
+    \node[anchor=south, font=\scriptsize\bfseries, text=tealaccent] at (2.52, 1.62) {Flat (0--16 MiB)};
+    \node[anchor=south, font=\scriptsize, text=ochre] at (4.55, 1.32) {$1.06\times$};
+    \node[anchor=south, font=\scriptsize\bfseries, text=alertred] at (5.23, 2.02) {$2.10\times$};
+    \node[anchor=south, font=\scriptsize\bfseries, text=alertred] at (5.91, 2.70) {$3.13\times$};
+    \node[anchor=south, font=\scriptsize\bfseries, text=alertred] at (6.59, 3.38) {$4.17\times$};
+    \node[anchor=north west, font=\scriptsize, text=alertred, fill=softred, draw=alertred!50, rounded corners=2pt, inner sep=2.5pt] at (0.96, 3.76) {Cliff: 64 MiB = 5.522 ms ($2.10\times$)};
+  \end{scope}
+\end{tikzpicture}%
+}
+\caption{Standalone zero-spill synthetic CUDA kernel characterization (vision not run). (a) Exact measured $b=16$ 4D \texttt{float4} tree scan staircase on Ada L4 (0.0543, 0.0553, 0.0707, 0.0696, 0.1024, 0.1055~ms across 3--6 exact hops, 0\% FN, 0~B leak) over a calibrated 2.503~ms dummy loop yields max/min step ratio $1.0151\times$ ($2.627/2.588$; 1B/64K $1.0043\times$) on L4 and $1.0076\times$ ($2.534/2.515$; 1B/64K $1.0048\times$) on RTX~3090. (b) Unedited 9-point PCIe miss cliff relative to 0~MiB ($2.632$~ms): 1~MiB $2.782$, 4~MiB $2.633$, 8~MiB $2.595$, 16~MiB $2.610$, 32~MiB $2.796$ ($1.062\times$), 64~MiB $5.522$ ($2.099\times$), 96~MiB $8.232$ ($3.128\times$), and 128~MiB $10.966$~ms ($4.167\times$).}
+\label{fig:o1-curve}
+\end{figure}
+
+Figure~\ref{fig:o1-curve} plots the unedited standalone L4 curve and 9-point PCIe cliff.
+We explicitly define $1.0151\times$ on L4 ($2.627 / 2.588$~ms, 4M vs.\ 64K; 1B/64K is $1.0043\times$) and $1.0076\times$ on RTX~3090 ($2.534 / 2.515$~ms, 100M vs.\ 256K; 1B/64K is $1.0048\times$) as the \emph{max/min} step-time ratio across the six tested context lengths.
+Crucially, this standalone 1B surrogate prunes synthetic 4D \texttt{float4} clustered spheres (background points near $(-1,0,0,0)$ plus 32 planted target points) atop a calibrated 2.503~ms synthetic loop---not 256-bit $M_{\mathrm{or}}/M_{\mathrm{and}}$ bitwise tree pruning---demonstrating how a bounded $\le 6$-hop tree stays masked behind a 2.5~ms compute floor until PCIe misses exceed 32~MiB ($2.099\times$ cliff at 64~MiB relative to 2.632~ms at 0~MiB).
+
+\begin{table}[t]
+\centering
+\caption{Standalone zero-spill GPU kernel surrogates across RTX~3090 (\texttt{sm\_86}), NVIDIA L4 (\texttt{sm\_89}), and Apple M4 Metal (vision not run on standalone kernels).}
+\label{tab:cross-arch}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{3.9cm}>{\raggedright\arraybackslash}p{3.8cm}>{\raggedright\arraybackslash}p{4.3cm}@{}}
+\toprule
+Kernel Surrogate & Primary Measurement & Cross-Arch / Secondary & Parity, Leak \& Scope Audit \\
+\midrule
+$64\text{K} \to 1\text{B}$ $O(\log_{16} L)$ Tree & L4: max/min $1.0151\times$ (scan 0.0543--0.1055~ms) & 3090: max/min $1.0076\times$ (0.0205--0.0388~ms) & 4D \texttt{float4} spheres + 2.5~ms loop; L4 0~B leak; 3090 250~MB Py ref* \\
+\addlinespace[2pt]
+\textsc{Haro-Pinball} Wavefront (40L, sep.\ disp.) & L4 $C{=}64$: $7.796\times$ HoL (0.589 vs.\ 4.605~ms, $1.028\times$ makespan) & 3090 $C{=}64$: $7.798\times$ HoL ($1.025\times$ makespan) & Synthetic 512 vs.\ 64 spin-wait + separate $4.0\times$ warp dispatch; 0~B leak \\
+\addlinespace[2pt]
+40L Pinball DAG+Neg \& $2{\times}2$ \texttt{LOP3} & L4 40L $C{=}64$: $7.742\times$ HoL (86.3k vs.\ 668.4k cyc.) & L4 $2{\times}2$: 100\% / 94.53\% decoy cut, 10.035~$\mu$s 1B & 6/6 0-spill; 0 deadlocks; 8/8 + 3/3 GPU fault controls; 0~B leak \\
+\addlinespace[2pt]
+Apple M4 Metal ISA~\cite{tenorio2026lop3silicon} & 1B 2-level scan: 201.35~$\mu$s ($457.2\times$ extrap.\ FP16) & 4M flat 20.54~$\mu$s; 100M flat 536.15~$\mu$s; 16.07~$\mu$s guard & 0/262,144 PTX bit diffs (352.7~Gops/s); five-trit 95.51 / s4 101.23~GB/s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:cross-arch} reports standalone cross-architecture surrogates cleanly without unexplained side kernels:
+\begin{itemize}
+ \item \textbf{Leak Accounting (*):} The patched L4 curve kernel verifies 0~B in-process VRAM leak (0 spills across 5/5 cubins), whereas the earlier RTX~3090 standalone script exited with a 250~MB Python-scope tensor reference (15.625M \texttt{float4} centroids) before OS process exit reclaimed VRAM to 1.0~MiB.
+ \item \textbf{Haro-Pinball Synthetic Microbenchmarks:} The $7.796\times$ (L4) and $7.798\times$ (RTX~3090) 40-layer fast-CTA head-of-line cuts ($1.028\times$ L4 / $1.025\times$ RTX~3090 total makespan) measure a synthetic CTA barrier-versus-wavefront spin-wait kernel ($512$ vs.\ $64$ iterations, $8\times$ asymmetry), paired with a separate warp-dispatch kernel verifying $4.0\times$ \texttt{\_\_match\_any\_sync} coalescing across 26 \texttt{LOP3.LUT} instructions. Extending to a standalone 40-layer synthetic DAG on L4 achieves $7.742\times$ HoL reduction at $C=64$ (86,330 vs.\ 668,382 cycles, zero deadlocks, zero starvations, 8/8 GPU fault checks caught, 0~B leak), while the standalone $2{\times}2$ bilinear \texttt{0xC5}+\texttt{0x80} kernel cuts decoys by 100.0\% (sparse) and 94.53\% (dense, 2,047 to 112) at 0\% FN and scans 1B super-pages in 10.035~$\mu$s (1,358.39~GB/s L2-resident, 0~B leak, 3/3 negative controls caught).
+ \item \textbf{Standalone Apple Silicon Metal ISA (Separated from Live Serving):} Consistent with companion work~\cite{tenorio2026lop3silicon}, standalone Metal kernels match PTX bit operations with zero mismatches across 262,144 vectors (352.69~Gops/s). Crucially, the 4M (20.54~$\mu$s, $18.1\times$) and 100M (536.15~$\mu$s, $17.2\times$) timings run \emph{flat leaf scans}, whereas the 1B timing (201.35~$\mu$s inside 16.90~MiB, 0\% FN) switches to a \emph{two-level super-page scan} (explaining why 1B runs shorter than 100M), and its $457.2\times$ ratio compares against a linearly extrapolated 1B FP16 scan ($10\times$ of 100M = 92.07~ms). Standalone Metal also verifies 607,744/607,744 zero-VRAM guardrail checks in 16.07~$\mu$s and zero-LUT parallel unpacks at 95.51~GB/s (five-trit-per-byte) and 101.23~GB/s (signed 4-bit).
+\end{itemize}
+
+\subsection{Haro-Coda, Sleep Living \texttt{.hctx}, and Multi-Tenant / 748B Surrogates}
+\label{sec:eval-fabric}
+
+Table~\ref{tab:l4-fabric} reports standalone zero-spill NVIDIA L4 (\texttt{sm\_89}) microbenchmarks---updated to the patched zero-leak dual-codec and asymmetric-pool suite (0~B VRAM leak across all rows, vision not run standalone).
+
+\begin{table}[t]
+\centering
+\caption{Standalone NVIDIA L4 (\texttt{sm\_89}) zero-spill kernel surrogates for host-KV amortization, sleep consolidation, multi-tenant isolation, and 748B dual-codec tiering (0 \texttt{LDL}/\texttt{STL} spills, 0~B VRAM leak; vision not run standalone).}
+\label{tab:l4-fabric}
+\begin{fittable}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Subsystem Surrogate & Verified Silicon Measurement & Safety, Leak \& Explicit Scope Audit \\
+\midrule
+\textsc{Haro-Coda} ($\tau{=}4 / \tau{=}8$) & \textbf{$4.001\times$} PCIe cut ($682.7 \to 170.6$~$\mu$s/tok); $3.651\times$ H2D+dot-verify ($\alpha{=}1.0$) & Excludes drafter \& MoE compute; 0 bit diffs; 0~B leak (86 \texttt{LOP3}) \\
+Sleep Living \texttt{.hctx} & \textbf{0 / 16,384} \texttt{0xC5} bound fails; 131,072 single-thread CoW checks 0 torn & Majority-merge caught 14,304 fails; in-place caught 131,072; 0~B leak \\
+\textsc{NSP-Swarm} ($K{=}16$ CoW) & \textbf{$13.0\times$} VRAM cut (1.31 vs.\ 17.04~MB, 5,120 vs.\ 66,560 pages) & 0 bleed; 0.0 score diff; \texttt{0x10} exact; early-stop $0.993\times$ (96.63 vs.\ 95.98~$\mu$s) \\
+64~KiB Virtual \texttt{PTE-Tuning} & \textbf{48.71~$\mu$s} avg switch+dispatch (32 tenants, 1k switches), \textbf{$360{,}448\times$} clone cut & 0-ULP exact; 0 bleed; 0 $W_0$ mutation; 12.27\% GEMV overhead (14.37 vs.\ 12.80~$\mu$s) \\
+Hysteresis 3-Tier QoS & \textbf{100.0\%} thrash cut ($1{,}000 \to 0$ evictions / 10,000 bursts), 10.82~$\mu$s admit & 0 QoS floor violations; 0-ULP placement invariance \\
+748B Dual-Codec ($H{=}96/384$) & \textbf{$+4.048$~dB} Zipfian SQNR ($13.277 \to 17.325$~dB, $2.539\times$ MSE) at \textbf{435.73~GB/s} & L2-resident 3.93~MB 3b/4b uniform scalar microbench (not GDDR6 \texttt{MIH1}); 0~B leak \\
+Asymmetric Pool + Aliasing & \textbf{$5.565\times$} pool cut ($1{\times}1\text{M}{+}7{\times}64\text{K}$); 896 (2-buf) / 1,408~MiB (3-buf) modeled & 16~MiB GPU verification tensor (0-ULP, 0 overwrites across 3 shapes); 0~B leak \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Three scope clarifications in Table~\ref{tab:l4-fabric} prevent over-interpretation.
+First, \textsc{Haro-Coda}'s $3.651\times$ reduction ($718.5 \to 196.8$~$\mu$s/tok at $\tau=4$, $110.7$~$\mu$s/tok at $\tau=8$) measures isolated H2D+dot-verify latency per proposed token under ideal acceptance ($\alpha = 1.0$), excluding drafter and target MoE compute.
+Second, both the 131,072 Sleep \texttt{.hctx} CoW snapshot checks and the 131,072 epoch-fenced promotion checks verify single-threaded double-buffer pointer semantics on GPU (catching all 131,072 intentional in-place mutation faults at 0~B leak), while genuine multi-CTA concurrent reader/writer contention tests remain open work.
+Third, our offline 748B \texttt{DeepSeek-V4.1-Flash} dual-stored archive packs all 40/40 MoE layers (15,360 experts, zero non-finite scales) into 166.11~GiB \texttt{MIH1} plus 268.95~GiB 4-bit per-128-group scalar weights plus 7.39~GiB multi-token DSpark draft-head weights (\texttt{VXDF}, 2,401 tensors) totaling 442.45~GiB on storage (yielding a 191.82~GiB hybrid active footprint at $H=96$, not yet served live on a GPU).
+The standalone L4 dual-codec throughput of 435.73~GB/s (exceeding L4's 300~GB/s GDDR6 ceiling) reflects an L2-cache-resident 3.93~MB synthetic tensor inside L4's 48~MiB L2 using 3-bit/4-bit uniform scalar quantization rather than off-chip GDDR6 \texttt{MIH1} trellis decoding; similarly, the asymmetric pool's 896~MiB (2-buffer) and 1,408~MiB (3-buffer) scratch savings are modeled 35B footprints verified via 16~MiB disjoint GPU tensors at 0-ULP and 0~B leak.
+
+% ==============================================================================
+\section{Honest Scope, Negative Results, and Operating Boundaries}
+\label{sec:limits}
+% ==============================================================================
+
+A rigorous systems evaluation must state exactly where live measurements end and where algorithmic or physical walls arise:
+\begin{enumerate}
+ \item \textbf{Live Engine vs.\ Standalone Kernel Surrogates:} Only two-level \texttt{0xEB} Coda-sticky screening (with hard \texttt{super\_topk = 128}) runs inside live \texttt{haro-server} today across RTX~3090 (64K--4M), RTX~2060 (2M), and Apple M4 (1M + Native Vision BF16, zero OS swaps), with cold prefills requiring 16.6--84.6~min and single-trial ($\text{seed}{=}0, \text{repeat}{=}1$) $\pm 3\%$ variance. The 1B curve, \textsc{Haro-Pinball} (40L wavefront and DAG+Neg), $2{\times}2$ bilinear \texttt{LOP3.LUT}, \textsc{Haro-Coda}, Sleep \texttt{.hctx}, \textsc{NSP-Swarm}, \texttt{PTE-Tuning}, 748B dual-codec, and M4 Metal ISA benchmarks are standalone synthetic kernel surrogates (\emph{Vision: not run}).
+ \item \textbf{Algorithmic Saturation and Measured Hardware Walls:} Six boundaries govern deployment: (a) bitwise $M_{\mathrm{or}}/M_{\mathrm{and}}$ summaries saturate by depth~2 on balanced i.i.d.\ random keys unless subtrees are coherent; (b) the empirical L4 PCIe cliff begins at 64~MiB ($2.099\times$, rising to $4.167\times$ at 128~MiB); (c) 12~GB RTX~2060 hits a memory wall at 4M~$C{=}1$ (1,432 OS swap-out pages, zero swap through 2M); (d) \texttt{PTE-Tuning} trades 12.27\% GEMV indirection against $360{,}448\times$ clone savings, \textsc{NSP-Swarm} micro-scale early-stop is $0.993\times$, and lookahead shadow-RAM on a 6.6~$\mu$s compute proxy yields $0.983\times$ against a 365~$\mu$s transfer; (e) compiled \texttt{LOP3.LUT} circuits enforce a conservative static 32~KiB ($G \le 2{,}048$) L0I co-residency cap while standalone latency scales linearly through 6,144 gates with no observed L1I cliff~\cite{tenorio2026lop3silicon}; and (f) standalone 748B dual-codec throughput (435.73~GB/s) is L2-resident (3.93~MB), requiring $>128$~MiB GDDR6 benchmarks before claiming memory-bound codec speed.
+ \item \textbf{Formal TCB and Modeling Gaps:} Lean~4.36.0 verifies abstract \texttt{Nat}/\texttt{Int}/\texttt{Bool} models (zero lines of GPU/C++ code), Suites~9 and~11 use a non-cryptographic rolling hash mod $10^9{+}7$ rather than SHA-256/BLAKE3, Suite~7 models $k=8$ active experts versus $k=6$ in our packed 748B checkpoint, and the earlier RTX~3090 standalone curve left a 250~MB Python-scope tensor ref before process exit (resolved to 0~B on patched L4 runs).
+ \item \textbf{Open Engine Integration and Public Quality Evaluations:} Wiring \textsc{Haro-Pinball}, $2{\times}2$ bilinear screening, \textsc{Haro-Coda}, multi-CTA concurrent CoW tests, and 748B serving into live \texttt{haro-server}, isolating per-component \texttt{0xEB}/dead-zone ablations with multi-repeat error bars, and completing full-dataset public quality evaluations (such as RULER~\cite{hsieh2024ruler}, LiveCodeBench, AIME, GPQA Diamond, MMMU, and OCRBench) against matched BF16 references remain open follow-up work.
+\end{enumerate}
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+\paragraph{LLM Serving Schedulers and Paged KV Memory.}
+Orca~\cite{yu2022orca} introduced iteration-level continuous batching, vLLM~\cite{kwon2023vllm} virtualized KV memory via PagedAttention, and Sarathi-Serve~\cite{agrawal2024sarathi} mitigated prefill-decode interference via chunked prefills.
+These engines coordinate batches through host barriers where short requests wait on long-context or paged streams.
+Our target \textsc{Haro-Pinball} design explores GPU-resident \texttt{LOP3.LUT} queue masks and \texttt{\_\_match\_any\_sync} coalescing, while \textsc{Haro-Coda} explores coupling speculative verification~\cite{leviathan2023speculative} with amortized PCIe host-KV sweeps.
+
+\paragraph{Long-Context Attention and Low-Bit Quantization.}
+IO-aware exact attention~\cite{dao2022flashattention}, attention sinks~\cite{xiao2024streamingllm}, Multi-Head Latent Attention~\cite{deepseek2024v2}, trellis weight coding~\cite{tseng2024qtip,tenorio2026mih1tqt}, and block-sealed low-bit KV compression~\cite{sealkv2026} reduce KV memory footprints while still scanning flat summaries linearly in context length.
+Hierarchical $b=16$ screening~\cite{barnes1986hierarchical,tenorio2026splatkv,tenorio2026lop3silicon} bounds tree depth logarithmically ($O(\log_{16} L)$, $\le 6$ hops up to 1.073B tokens when subtrees are coherent), and \texttt{0xEB} temporal hysteresis cures raw one-bit host-RAM cache churn in live 4M serving.
+
+\paragraph{Formal Verification for GPU Systems.}
+Proof-carrying code~\cite{necula1997pcc} and Lean~4~\cite{demoura2021lean4} have been applied to GPU tensor kernel verification~\cite{tensorlean2026} and four-vendor Boolean silicon circuits~\cite{tenorio2026lop3silicon}.
+Our twelve constructive suites scale abstract specification checking to 618 zero-choice declarations covering scheduling invariants, PCIe cliffs, CoW/CRDT snapshots, sign-magnitude bilinear bounds, five-trit-per-byte unpacking, tenant isolation, and thermal contraction, while leaving code-level GPU verification as an open TCB boundary.
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Sustaining interactive throughput across multi-million-token contexts requires curing host-KV cache churn over PCIe and decoupling fast requests from long-context stragglers.
+In live 35B hybrid MoE serving with intact BF16 vision and zero OS swaps, integrating two-level \texttt{0xEB} Coda-sticky \texttt{LOP3.LUT} screening cures raw one-bit 4M cache churn on a 250~W RTX~3090 (+20.5\% to 205.44~tok/s at 70.07\% Coda hit rate), complementing live 2M Turing (75.16~tok/s) and 1M zero-swap Apple M4 serving (26.15--32.13~tok/s, with 16.6--84.6~min cold prefills).
+Separately, standalone zero-spill CUDA and Metal kernel surrogates---backed by 618 strictly constructive abstract Lean~4.36.0 declarations---characterize bounded-depth $O(\log_{16} L)$ ($\le 6$-hop) scaling to 1B tokens, the empirical 64~MiB PCIe cliff, $7.74\times$--$7.80\times$ synthetic wavefront head-of-line separation, 94.53\%--100.0\% two-bit bilinear decoy pruning, and $4.00\times$ batched PCIe transfer amortization.
+Integrating these standalone surrogates into live multi-layer serving with multi-repeat statistics and matched-BF16 public quality sweeps defines our immediate next engineering milestone.
+
+\section*{Acknowledgments and Provenance}
+This manuscript is released under CC BY 4.0; companion Lean~4.36.0 specifications and open-source codec components are released under the Apache License 2.0 at \url{https://github.com/MuThetaLabs/mih}.
+Our work builds upon open research and systems including Lean~4, FlashAttention, vLLM/PagedAttention, Orca, Sarathi-Serve, SealKV, QTIP, TensorLean, DeepSeek-V2, StreamingLLM, and the Barnes-Hut hierarchical algorithm.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

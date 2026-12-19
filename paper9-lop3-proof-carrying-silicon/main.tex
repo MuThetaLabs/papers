@@ -1,0 +1,606 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\emergencystretch=3em
+\setlength{\textfloatsep}{11pt plus 2pt minus 3pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{mtNavy}{HTML}{1B365D}
+\definecolor{mtTeal}{HTML}{0E7C7B}
+\definecolor{mtAmber}{HTML}{C97A10}
+\definecolor{mtRed}{HTML}{B83B3B}
+\definecolor{mtSlate}{HTML}{4A5568}
+\definecolor{mtLight}{HTML}{F4F6F9}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{Mechanized Lean~4 Specifications for Zero-VRAM GPU Bitwise Kernels and Synthesizable \texttt{LUT3} RTL}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Auxiliary control paths in language-model serving engines---hierarchical key-value (KV) page pre-scoring, vocabulary-wide safety guardrails, and branch-pruning masks---evaluate fixed Boolean logic rather than floating-point matrix multiplications.
+We present a mechanized Lean~4 specification suite (216 machine-checked declarations across eight suites, zero \texttt{sorry}, independently replayed by \texttt{leanchecker}) modeling nine canonical three-input Boolean opcodes across NVIDIA PTX \texttt{LOP3.LUT}, Apple Metal, ARM NEON, and synthesizable FPGA \texttt{LUT3}/\texttt{LUT6} RTL, paired with a multi-target code emitter and hand-integrated serving kernels inside Haro Engine.
+Across Ada, Ampere, Turing, and Apple Silicon GPUs, a two-level binary KV pre-scorer evaluates one billion tokens in 18.64 to 201.35~$\mu$s inside a 16.90~MiB active working set backed by a 476.84~MiB leaf store, with Ada~L4 benefiting from warm L2 residency.
+In live 250~W Ampere serving of a 35B-parameter MoE model, raw one-bit query signs regress million-token decode via host-cache churn and repeat loops, whereas adding \texttt{0xEB} temporal stickiness and dead-zone masking lifts 4M decode by 20.5\% to 205.44~tok/s while cutting attention scan time by $2.61\times$.
+A compiled nine-gate four-role guardrail adds $-0.30\%$ live CUDA-graph overhead.
+We also document linear gate scaling through 6,144 gates with no observed instruction-cache cliff, explicit trusted-computing-base gaps, and open public-accuracy evaluations.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Production inference runtimes for long-context, multi-tenant language models are no longer limited solely by matrix multiplication~\cite{vllm2023,tenorio2026haro}.
+As context windows stretch to millions of tokens and single GPUs serve concurrent role-isolated requests, three auxiliary control paths contend for the same VRAM capacity, HBM bandwidth, and CUDA-graph launch budget as model weights:
+\begin{enumerate}
+ \item \emph{Long-context KV page selection:} scanning floating-point page summaries over millions or billions of tokens grows linearly with context length and steals memory bandwidth from active decode~\cite{tang2024quest,tenorio2026splatkv}.
+ \item \emph{Vocabulary-wide safety masking:} enforcing per-role token policies over a 151,936-token vocabulary often reads lookup tables from VRAM or synchronizes with the host CPU~\cite{willard2023outlines,dong2024xgrammar}.
+ \item \emph{Cross-vendor bit-exact assurance:} duplicating hand-written bit manipulation across CUDA, Apple Metal, ARM NEON, and reconfigurable hardware invites subtle argument-order bugs that silently corrupt page pruning or leak forbidden tokens.
+\end{enumerate}
+
+Our core observation is that each of these control paths can be modeled as a small, fixed Boolean directed acyclic graph (DAG) whose truth tables map one-to-one onto native three-input hardware logic instructions.
+On NVIDIA GPUs, the PTX instruction \texttt{lop3.b32 d, a, b, c, imm8} evaluates any of the 256 three-input Boolean functions across 32 bit-lanes in one register-to-register ALU instruction~\cite{nvidia_ptx_isa}.
+Because the 8-bit truth table \texttt{imm8} resides inside the 16-byte machine instruction word in instruction cache (I-cache), the gate network itself requires zero bytes of weight VRAM, zero bytes of shared-memory lookup tables, and zero dynamic allocations.
+The exact same 8-bit immediate matches an FPGA \texttt{LUT3} initializer (and an $8\times$-tiled \texttt{LUT6}) and lowers to one-to-three bit-exact bitwise operations in Apple Metal Shading Language (MSL)~\cite{apple_msl} and ARM NEON~\cite{arm_neon}.
+
+Building on mechanized verification in Lean~4~\cite{demoura2021lean4,tensorlean2026} and Haro Engine's zero-LUT trellis weight format (\texttt{MIH1})~\cite{tenorio2026mih1tqt,tenorio2026haro,tenorio2026moe2dense}, we formalize the Boolean semantics and algebraic invariants of these serving circuits in Lean~4.36.0 and evaluate hand-integrated and standalone kernels across four GPU architectures.
+To preserve strict verification hygiene, we explicitly separate what Lean~4 machine-checks (semantic models, algebraic bounds, and opcode lowerings) from unverified implementation links in our trusted computing base (TCB), including our Python code emitter and vendor compilers.
+
+Our contributions are fourfold:
+\begin{itemize}
+ \item \textbf{Mechanized Four-Vendor Semantic Specification (Section~\ref{sec:theory}).} We verify 216 Lean~4.36.0 declarations across eight suites (128 positive results and 88 inverted negative checks, zero \texttt{sorry}, 100\% \texttt{leanchecker -v} replay) covering the exhaustive 256-entry \texttt{LOP3.LUT}/\texttt{LUT3}/\texttt{LUT6} bijection, four-vendor lowerings for nine canonical opcodes, zero-false-negative hierarchical KV pruning (\texttt{0xC5}/\texttt{0xC3}), temporal residency dominance (\texttt{0xEB}), and contract-compiler soundness with cross-tenant isolation. We explicitly separate substantive structural theorems from definitional and arithmetic boundary checks.
+ \item \textbf{Multi-Target Emitter and Live Haro Integration (Section~\ref{sec:arch}).} We pair the Lean specifications with a multi-target CUDA PTX / Apple Metal / ARM NEON / Verilog \texttt{LUT3}/\texttt{LUT6} prototype emitter (32-bit aligned across all four backends on 100,000 test vectors with 0 mismatches; offline CUDA SASS audited across four architectures at 21--22 registers and zero spills) and integrate the hierarchical KV pre-scorer and four-role CUDA-graph guardrail into live Haro Engine serving.
+ \item \textbf{Cross-Vendor Silicon Evaluation and Live Serving Curve (Section~\ref{sec:eval}).} We measure standalone zero-spill microbenchmarks across Ada~L4, Ampere RTX~3090, Turing RTX~2060, and Apple~M4 Metal, and evaluate live 64K-to-4M serving of \texttt{Qwen4-35B-A3B} at 250.00~W exact, demonstrating how \texttt{0xEB} temporal stickiness and dead-zone query masking cure raw one-bit churn and repeat loops to deliver 205.44~tok/s at 4M context ($+20.5\%$ over baseline).
+ \item \textbf{Explicit Scope, Methodological Caveats, and Negative Findings (Section~\ref{sec:limits}).} We report linear gate-count scaling through 6,144 gates on both Ada~L4 and RTX~3090 (retracting any claim of an observed L1 I-cache cliff), quantify warm-L2 bias and \texttt{0xC5} saturation limits in the standalone 1B scorer, document the TCB boundary, and explain why three earlier microbenchmarks (a buggy DFA harness, an unauthenticated 32-bit-key toy cipher, and a strawman FP16 MLP baseline) were excluded from this revision.
+\end{itemize}
+
+% ==============================================================================
+\section{Mechanized Specification and Formal Invariants}
+\label{sec:theory}
+% ==============================================================================
+
+\subsection{Canonical Opcodes and Four-Vendor Semantic Bijection}
+
+Every three-input Boolean function $f : \{0,1\}^3 \to \{0,1\}$ is uniquely indexed by an 8-bit immediate $\mathrm{imm8} \in \{0,\dots,255\}$ whose bit at position $4a + 2b + c$ equals $f(a,b,c)$.
+NVIDIA PTX \texttt{lop3.b32} applies $\mathrm{imm8}$ lane-wise across three 32-bit registers $(A,B,C)$ in one instruction~\cite{nvidia_ptx_isa}.
+In FPGA RTL, a three-input lookup table \texttt{LUT3 \#(.INIT(8'hXX))} evaluates the identical bit index, and replicating $\mathrm{imm8}$ eight times across the 64-bit \texttt{INIT} parameter yields an equivalent \texttt{LUT6} macro independent of the upper three inputs.
+
+\begin{table}[t]
+\centering
+\caption{Nine canonical three-input Boolean opcodes verified bit-exact in Lean~4 across NVIDIA PTX \texttt{LOP3.LUT}, Apple Metal MSL, ARM NEON, and FPGA \texttt{LUT3}. Additional auxiliary opcodes used in specific kernels---guardrail \texttt{0x40} (interlock), \texttt{0x30} (forbid mask), \texttt{0xC0}/\texttt{0xFC}/\texttt{0xCF}, \texttt{0xF8} (OR-AND accumulate), \texttt{0x96} (3-way XOR), and \texttt{0x3C} (2-way XOR)---are covered by the exhaustive 256-entry PTX/\texttt{LUT3} bijection.}
+\label{tab:opcodes}
+\begin{fittable}
+\begin{tabular}{@{}llllccl@{}}
+\toprule
+Opcode & Serving / Kernel Role & Boolean Formula $f(a,b,c)$ & Apple Metal MSL Lowering & MSL Ops & NEON Ops & FPGA \texttt{LUT3} \\
+\midrule
+\texttt{0xC5} & Super-page upper bound & $(a \land b) \lor (\neg a \land \neg c)$ & \texttt{bitselect(\textasciitilde c, b, a)} & 2 & 2 & \texttt{8'hC5} \\
+\texttt{0xC3} & Leaf XNOR similarity & $\neg(a \oplus b)$ & \texttt{\textasciitilde(a \textasciicircum{} b)} & 2 & 2 & \texttt{8'hC3} \\
+\texttt{0xEB} & Sticky XNOR / recency OR & $\neg(a \oplus b) \lor c$ & \texttt{\textasciitilde(a \textasciicircum{} b) | c} & 3 & 2 & \texttt{8'hEB} \\
+\texttt{0x80} & 3-way eligibility AND & $a \land b \land c$ & \texttt{(a \& b) \& c} & 2 & 2 & \texttt{8'h80} \\
+\texttt{0xD2} & Keccak-$\chi$ permutation step & $a \oplus (\neg b \land c)$ & \texttt{bitselect(a \textasciicircum{} c, a, b)} & 2 & 2 & \texttt{8'hD2} \\
+\texttt{0x10} & Exclusive trigger mask & $a \land \neg(b \lor c)$ & \texttt{a \& \textasciitilde(b | c)} & 3 & 2 & \texttt{8'h10} \\
+\texttt{0xEA} & Zero-LUT 4-bit unpack (AND-OR) & $(a \land b) \lor c$ & \texttt{(a \& b) | c} & 2 & 2 & \texttt{8'hEA} \\
+\texttt{0x6A} & Zero-LUT 4-bit unpack (AND-XOR) & $c \oplus (a \land b)$ & \texttt{c \textasciicircum{} (a \& b)} & 2 & 2 & \texttt{8'h6A} \\
+\texttt{0xCA} & Branchless 2-to-1 mux & $(a \land b) \lor (\neg a \land c)$ & \texttt{bitselect(c, b, a)} & 1 & 1 & \texttt{8'hCA} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Table~\ref{tab:opcodes} summarizes the nine canonical opcodes that span our cross-vendor models: hierarchical binary KV page scoring (\texttt{0xC5}, \texttt{0xC3}, \texttt{0xEB}), zero-LUT 4-bit weight unpacking (\texttt{0xEA}, \texttt{0x6A}), branchless role multiplexing and 3-way gating (\texttt{0xCA}, \texttt{0x80}), the keyless nonlinear Keccak-$\chi$ permutation step (\texttt{0xD2})~\cite{bertoni2011keccak}, and bit-parallel branch pruning (\texttt{0x10}).
+Contract-specific guardrails additionally use opcodes \texttt{0x40} ($a \land b \land \neg c$, interlock) and \texttt{0x30} ($a \land \neg b$, forbid mask) alongside \texttt{0xC0}, \texttt{0xFC}, \texttt{0xCF}, and \texttt{0xCA}; all 256 immediates fall under the exhaustive bijection below.
+
+\begin{theorem}[Cross-Target Semantic Equivalence]
+\label{thm:bijection}
+Within the Lean~4 bit-vector semantics (\texttt{Lop3UnifiedIsa155} and \texttt{CrossVendorLop3\_164}), for every $\mathrm{imm8} \in \{0,\dots,255\}$ and every $(a,b,c) \in \{0,1\}^3$, the abstract truth-table evaluator, the modeled PTX \texttt{lop3.b32} evaluator, the FPGA \texttt{LUT3} evaluator, and the $8\times$-tiled FPGA \texttt{LUT6} evaluator return identical bits.
+Furthermore, for all nine canonical opcodes in Table~\ref{tab:opcodes}, the modeled Apple Metal MSL lowerings ($\le 3$ ops) and ARM NEON lowerings ($\le 2$ ops) agree bit-for-bit with \texttt{lop3.b32} across all 8 input triples (and therefore across all 32 SIMD bit-lanes).
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+The exhaustive 256-entry identities (\texttt{ptx\_equals\_fpga\_lut3\_all\_256}, \texttt{ptx\_equals\_fpga\_lut6\_all\_256}) check finite domains $\mathrm{BitVec}\;8 \times \mathrm{Bool}^3$ directly inside the Lean kernel.
+For each of the nine canonical opcodes, \texttt{all\_9\_opcodes\_4vendor\_bit\_exact} verifies bit-for-bit equality between the modeled PTX evaluator, Metal \texttt{bitselect}/bitwise expressions, NEON \texttt{BSL}/\texttt{EOR}/\texttt{BIC}/\texttt{ORN} expressions, and FPGA \texttt{LUT3} over all 8 input combinations; because every operator acts strictly lane-wise, bit equivalence lifts immediately to 32-bit words.
+\end{proof}
+
+Formalization caught two concrete argument-order traps prior to kernel deployment: permuting the $(a,b,c)$ inputs of \texttt{lop3.b32} corrupts the non-symmetric opcodes \texttt{0xC5} and \texttt{0xEB}, and Metal \texttt{bitselect(when0, when1, mask)} uses the opposite operand order from ARM NEON \texttt{BSL(mask, when1, when0)}.
+
+\subsection{Zero-False-Negative Hierarchical Pruning and \texorpdfstring{\texttt{0xEB}}{0xEB} Temporal Stickiness}
+
+In Haro Engine's Query-Aware Sparse Attention (QSA) path, each 64-token KV page stores a 32-byte (256-bit) binary sign signature ($0.5$~B/token, $512\times$ smaller than FP16 keys with $d=128$).
+Grouping $G=64$ leaf pages into one super-page yields two 256-bit envelope masks: $M_{\mathrm{or}} = \bigvee_{i=1}^{G} s_i$ and $M_{\mathrm{and}} = \bigwedge_{i=1}^{G} s_i$.
+For a 1-bit query sign vector $q$, a bit position can match at least one enclosed leaf if and only if $(q \land M_{\mathrm{or}}) \lor (\neg q \land \neg M_{\mathrm{and}})$, which is opcode \texttt{0xC5}.
+When host-RAM paging is active, Haro caches hot host KV pages in a bounded VRAM cache termed \emph{Coda}.
+To prevent small sign jitter in $q$ near zero from flipping selected pages across adjacent decode steps and thrashing Coda, our sticky leaf kernel combines dead-zone query hysteresis (freezing $\mathrm{sign}(q_j)$ whenever $|q_j| < \varepsilon$) with opcode \texttt{0xEB} ($\neg(q \oplus s_i) \lor r_i$), where $r_i \in \{0,1\}$ is a Coda residency bit replicated across bit-lanes to preserve already-cached pages during candidate scoring.
+
+\begin{theorem}[Zero-False-Negative Envelope and \texttt{0xEB} Residency Dominance]
+\label{thm:superpage}
+For any query sign word $q$, any leaf signature $s_i$ enclosed in a super-page with masks $(M_{\mathrm{or}}, M_{\mathrm{and}})$, and any residency mask $r$:
+\begin{align}
+\mathrm{popc}\!\big(\mathrm{lop3}(q, M_{\mathrm{or}}, M_{\mathrm{and}}, \texttt{0xC5})\big)
+&\;\ge\;
+\mathrm{popc}\!\big(\mathrm{lop3}(q, s_i, 0, \texttt{0xC3})\big), \label{eq:c5bound}\\
+\mathrm{popc}\!\big(\mathrm{lop3}(q, s_i, r, \texttt{0xEB})\big)
+&\;\ge\;
+\mathrm{popc}\!\big(\mathrm{lop3}(q, s_i, 0, \texttt{0xC3})\big), \label{eq:ebbound}
+\end{align}
+with equality in~\eqref{eq:ebbound} whenever $r = 0$ (non-resident cold pages).
+Conversely, a naive majority-vote super-page summary admits an explicit witness where a high-similarity leaf page is pruned below threshold.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+By definition of bitwise OR/AND envelopes (\texttt{group\_envelope\_encloses\_every\_member} in \texttt{Lop3Kv1B\_140}), every lane satisfies $M_{\mathrm{and}}[k] \le s_i[k] \le M_{\mathrm{or}}[k]$.
+Case analysis over $(q[k], s_i[k])$ shows that whenever $\neg(q[k] \oplus s_i[k]) = 1$, either $q[k]=s_i[k]=1$ (forcing $M_{\mathrm{or}}[k]=1$) or $q[k]=s_i[k]=0$ (forcing $M_{\mathrm{and}}[k]=0$), so bit $k$ of \texttt{0xC5} is 1; summing over all 256 bits proves~\eqref{eq:c5bound} (\texttt{superScoreUpper\_ge\_leafScore}).
+In \texttt{Lop3CodaSticky163}, $\neg(q[k] \oplus s_i[k]) \lor r[k]$ dominates $\neg(q[k] \oplus s_i[k])$ lane-wise and collapses to \texttt{0xC3} at $r=0$, yielding~\eqref{eq:ebbound} (\texttt{score\_sticky\_ge\_score\_raw}, \texttt{score\_sticky\_cold\_equals\_raw}).
+A counterexample witness (\texttt{neg\_majority\_vote\_superpage\_preserves\_needle}) exhibits 1 target leaf plus 63 opposite-sign leaves whose majority vote yields score 0.
+\end{proof}
+
+At one billion tokens ($15{,}625{,}000$ leaf pages), flat leaf signatures occupy 476.84~MiB in resident memory.
+Evaluating $244{,}141$ super-pages ($14.90$~MiB of OR/AND masks) and expanding $1{,}024$ winning groups ($2.00$~MiB of leaf signatures) touches an active working set of 16.90~MiB (17,722,176~B) per scoring pass, while still requiring the 476.84~MiB leaf store in memory for arbitrary queries.
+
+For sampler guardrails (\texttt{Lop3Guardrail140}), Lean proves by structural induction (\texttt{compileAt\_sound}) that lowering a 10-primitive Boolean policy contract to a \texttt{LOP3.LUT} DAG preserves exact evaluation semantics, that \texttt{0xCA} role multiplexing enforces zero cross-tenant bleed (\texttt{multi\_role\_zero\_cross\_tenant\_bleed}), and that mutating valid compiled opcodes---specifically tampering interlock \texttt{0x40} to \texttt{0xFF} or forbid mask \texttt{0x30} to \texttt{0xF0}---fails certificate verification (\texttt{neg\_tampered\_interlock\_passes\_cert}).
+In \texttt{Lop3UnifiedIsa155}, Lean additionally verifies that the five-lane keyless \texttt{0xD2} Keccak-$\chi$ permutation is strictly bijective (\texttt{keccak\_chi\_0xD2\_bijective\_5lane}) and composes without register interference alongside guardrail and lock-free wavefront ballot (\emph{Pinball}) routing stages (\texttt{guardrail\_crypto\_pinball\_noninterference}).
+
+\subsection{Static L0 Instruction-Cache Budget}
+
+Each \texttt{LOP3.LUT} instruction occupies 16~B on Turing through Ada GPUs.
+Modern Ampere and Ada streaming multiprocessors provide 128~KiB of L1 instruction cache per SM, organized behind 32~KiB L0 instruction buffers per SM sub-partition.
+Our code emitter enforces a conservative static admission cap of $G \le 2{,}048$ compiled gates (32~KiB) so that fused auxiliary circuits fit comfortably within one 32~KiB L0I sub-partition budget alongside surrounding attention and loop-control instructions.
+As documented empirically in Section~\ref{sec:eval}, standalone latency scales linearly through 6,144 gates (96~KiB) with no observed L1I cliff; hence $G \le 2{,}048$ is a conservative static co-residency engineering cap rather than an empirically measured hardware cliff.
+
+\subsection{Mechanized Verification Ledger and Trusted Computing Base}
+
+All formal specifications compile under Lean~4.36.0 with zero \texttt{sorry}, zero custom axioms, and 100\% independent kernel replay via \texttt{leanchecker -v}.
+Four modules (RTL isomorphism, 1B KV scorer, zero-LUT unpacker, and \texttt{0xEB} Coda-sticky hysteresis) rely strictly on constructive axioms \{\texttt{Quot.sound}, \texttt{propext}\}, while the remaining modules also use standard \texttt{Classical.choice}.
+
+\begin{table}[t]
+\centering
+\caption{Mechanized Lean~4.36.0 verification ledger across eight proof suites (216 declarations, zero \texttt{sorry}, 100\% \texttt{leanchecker -v} replay). Core substantive theorems are listed separately from definitional sanity and boundary checks.}
+\label{tab:lean_ledger}
+\begin{fittable}
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Formal Proof Suite & Positive & Negative & Replay & Core Verified Invariants \\
+\midrule
+RTL \& \texttt{LUT3} Isomorphism & 10 & 8 & 100\% & Exhaustive 256-entry truth-table / \texttt{LUT3} identity \\
+1B-Token KV Page Scorer & 9 & 8 & 100\% & 4M/100M/1B byte budgets; \texttt{0xC5} zero-FN upper bound \\
+Contract Guardrail Compiler & 10 & 8 & 100\% & Structural IR compiler soundness; \texttt{0x40}/\texttt{0x30} tamper reject \\
+Micro-GCPU Primitives & 13 & 8 & 100\% & \texttt{0x3C} stream-XOR involution; \texttt{0x10} swarm isolation \\
+Unpacker \& Logic-LoRA & 24 & 16 & 100\% & Zero-LUT \texttt{LOP3}+\texttt{PRMT} unpack; XOR linear impossibility \\
+Unified ISA \& CoW Arena & 31 & 20 & 100\% & 256/256 PTX/\texttt{LUT3}/\texttt{LUT6}; \texttt{0xD2} bijection; $O(1)$ CoW rollback \\
+Four-Vendor Equivalence & 15 & 10 & 100\% & 9 canonical opcodes bit-exact: PTX, Metal, NEON, FPGA \\
+\texttt{0xEB} Coda-Sticky Hysteresis & 16 & 10 & 100\% & \texttt{0xEB} dominance; dead-zone jitter immunity; 4M crossover \\
+\midrule
+\textbf{Total} & \textbf{128} & \textbf{88} & \textbf{100\%} & \textbf{216 declarations (0 \texttt{sorry}, standard axioms only)} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{Honest Declaration Breakdown and TCB Boundary.}
+Table~\ref{tab:lean_ledger} reports 216 total Lean declarations across eight suites (128 positive, 88 inverted negative checks).
+We explicitly note that this aggregate count combines substantive structural and algebraic proofs---such as structural induction over the contract IR (\texttt{compileAt\_sound}), the \texttt{0xC5} and \texttt{0xEB} dominance inequalities (\texttt{superScoreUpper\_ge\_leafScore}, \texttt{score\_sticky\_ge\_score\_raw}), dead-zone jitter immunity (\texttt{dead\_zone\_zero\_flips\_on\_jitter\_trace}), 5-lane \texttt{0xD2} bijectivity, copy-on-write (CoW) branch isolation, and non-interference across fused stages---with simpler definitional and boundary sanity checks (including \texttt{rfl} equalities between identical model evaluators, model-level zero-VRAM field declarations, and concrete arithmetic bounds such as $\neg(257 \le 256)$).
+Equally importantly, our prototype is \emph{not} a CompCert-style extracted verified compiler~\cite{leroy2009compcert} or a Necula load-time proof-carrying-code verifier~\cite{necula1997pcc}: three components remain inside the unverified TCB, namely (1) correspondence between our Lean ISA models and vendor hardware manuals, (2) our hand-written Python multi-target emitter and hand-written C++/CUDA/Metal kernels inside Haro Engine, and (3) vendor compiler toolchains (\texttt{nvcc}, Metal, \texttt{clang++}, and FPGA synthesis tools).
+
+% ==============================================================================
+\section{Architecture and Runtime Integration}
+\label{sec:arch}
+% ==============================================================================
+
+\subsection{Prototype Multi-Target Code Emitter}
+
+To test lowering from a shared Boolean DAG representation satisfying $G \le 2{,}048$, we implemented a Python multi-target code emitter (\texttt{lop3\_isa\_compiler.py}) that reads a declarative opcode DAG and emits 32-bit aligned inline-PTX CUDA C++ (\texttt{.cu}), Apple Metal (\texttt{.metal}), ARM NEON C headers (\texttt{.h}), and synthesizable 32-bit Verilog \texttt{LUT3}/\texttt{LUT6} RTL (\texttt{.v}, 416 primitive instances over \texttt{[31:0]} ports), accompanied by a SHA-256 manifest JSON.
+This emitter is an unverified prototype checked via source-level differential testing across all four emitted backends on 100,000 exhaustive and PRNG 32-bit vectors (9.6M output bits per backend, 0 mismatches) and fail-closed offline \texttt{nvcc}/\texttt{cuobjdump --dump-sass} audits rather than Lean extraction.
+While all four emitted backends share an identical 32-bit I/O contract, the emitted \texttt{.metal} and ARM NEON \texttt{.h} files have not yet been compiled or executed on Apple Metal or ARM NEON hardware.
+All live Haro serving kernels and standalone Apple~M4 Metal benchmarks in Section~\ref{sec:eval} are hand-written C++/CUDA/Objective-C++ implementations following the verified Lean opcode tables.
+
+\subsection{Hierarchical Binary KV Scorer and \texorpdfstring{\texttt{0xEB}}{0xEB} Coda-Sticky Integration}
+
+In Haro Engine's long-context path, KV pages are compressed with deferred-commit \texttt{SealKV} and paged sparse attention~\cite{sealkv2026,tenorio2026mih1tqt,tenorio2026splatkv}.
+When \texttt{--lop3-kv-scorer 1} is active, each sealed 64-token page appends a 32-byte sign signature and updates its parent 64-page super-page $(M_{\mathrm{or}}, M_{\mathrm{and}})$ masks in VRAM.
+At decode time, a level-1 \texttt{0xC5} kernel selects up to \texttt{super\_topk=128} super-pages (so level-1 pruning activates only above $128 \times 64 = 8{,}192$ pages, or roughly 512K context), and a level-2 kernel scores enclosed leaves before exact QSA rescoring of the top 256 candidate pages.
+Enabling \texttt{--lop3-coda-sticky 1} switches level-2 leaf scoring from raw \texttt{0xC3} to \texttt{0xEB} Coda-residency probing paired with dead-zone query sign hysteresis and super-page temporal stickiness.
+An optional streaming cache hint flag (\texttt{--l2-evict-first 1}) appends PTX \texttt{LDG.E.EF} eviction hints to cold host-KV gather and signature-scan loads.
+
+\subsection{CUDA-Graph Sampler Guardrail and Verified Auxiliary Primitives}
+
+Conventional logit filters either store per-role vocabulary masks in GPU memory or synchronize with the host CPU, breaking CUDA-graph capture.
+Our live Haro guardrail compiles a nine-gate Boolean policy contract (144~B of instruction cache, 0~B of policy-weight VRAM, using valid opcodes \texttt{0x40}, \texttt{0x30}, \texttt{0xC0}, \texttt{0xFC}, \texttt{0xCF}, and \texttt{0xCA}) into a single graph-capturable kernel executed immediately before sampling across all 151,936 vocabulary tokens.
+In our current prototype, per-token feature bits are synthesized arithmetically from \texttt{token\_id} and role ID so the kernel reads zero policy-weight VRAM; as discussed in Section~\ref{sec:limits}, real byte-pair-encoded (BPE) vocabularies ordered by merge frequency require either offline vocabulary permutation or a compact token-class bitplane table in VRAM.
+We also formally verified a fixed-capacity CoW arena with $O(1)$ bump-pointer rollback in Lean and tested it on CPU in Python (\texttt{gpu\_calls=0}; GPU port deferred), alongside standalone GPU microbenchmarks for 32-way \texttt{0x10} branch-pruning swarm masks and a 448-gate instruction-encoded Boolean network (\emph{Logic-LoRA}).
+
+% ==============================================================================
+\section{Empirical Evaluation Across Four GPU Architectures}
+\label{sec:eval}
+% ==============================================================================
+
+\subsection{Experimental Protocol, Provenance, and Hardware Envelopes}
+
+We separate standalone GPU microbenchmarks from live end-to-end 35B serving runs and state the exact run provenance, power/swap envelope, and SASS verification method for every result~\cite{oliaro2026fastkernels}.
+All experiments enforce deterministic greedy controls (\texttt{seed=0}, temperature $0.0$, 131,072-token output budget on live serving):
+\begin{itemize}
+ \item \textbf{Ampere desktop GPU.} RTX~3090 (24~GiB, \texttt{sm\_86}): power cap pinned at 250.00~W exact via 1-Hz telemetry across four distinct test sessions---(i) 448-gate standalone microbenchmark, (ii) standalone 1B scorer and live 64K guardrail, (iii) raw unsticky 64K--4M curve and gate sweep (0 cap breaches across 8,730 samples, max 71.0~$^\circ$C), and (iv) \texttt{0xEB} Coda-sticky 256K--4M and multi-stream serving (0 cap breaches across 7,045 daemon + 5,124 per-cell samples, max 71.0~$^\circ$C, max transient draw 251.42~W). All accepted timed cells recorded 0 host swap-outs (\texttt{cell\_pswpout\_delta=0}) and 1.0~MiB idle exit VRAM (earlier host builds outside timed cells incurred pre-cell build swaps during compilation). Live serving evaluates 40-layer \texttt{Qwen4-35B-A3B} (11.72~GiB \texttt{MIH1} pack) with Native Vision (BF16) verified passing with 0 FP16 downcasts and 0 graph recaptures; all standalone microbenchmarks have Vision \texttt{NOT\_RUN}.
+ \item \textbf{Turing GPU.} RTX~2060 (12~GiB, \texttt{sm\_75}): power cap enforced at 125.0~W (within 150.0~W envelope, max 70.0~$^\circ$C), 0 cell swap-outs across all passing cells through 2M context. At 4M $C=1$, boot hit a pinned host-RAM \texttt{VERIFIED\_LIMIT} (1,432 swap pages with Coda OFF). Standalone microbenchmarks had Vision \texttt{NOT\_RUN}.
+ \item \textbf{Ada datacenter GPU.} NVIDIA~L4 (24~GiB, \texttt{sm\_89}, 48~MiB L2, 300~GB/s GDDR6): standalone microbenchmarks (0~MiB swap, Vision \texttt{NOT\_RUN}). \emph{Important SASS qualification:} on Ada~L4, \texttt{ptxas -v} confirmed 0-spill compilation across all kernels, whereas the runtime harness passed an invalid \texttt{cuobjdump --sass} flag instead of \texttt{--dump-sass}, yielding empty disassembly (\texttt{sass\_verified=false}); live \texttt{cuobjdump --dump-sass} verification succeeded on RTX~3090, RTX~2060, and offline \texttt{nvcc -arch=sm\_89}.
+ \item \textbf{Apple Silicon desktop.} Mac Mini M4 (16~GiB UMA, 120~GB/s): native Metal Shading Language kernels compiled with \texttt{clang++ -mcpu=apple-m4} at 0 OS swap-outs (Vision \texttt{NOT\_RUN}). ARM NEON C++ headers remain unexecuted on silicon.
+\end{itemize}
+On CUDA~13.0 for \texttt{sm\_86}, unconstrained \texttt{ptxas} initially allocated 34 registers on two standalone scorer kernels; passing \texttt{--maxrregcount=32} compiled all four kernels cleanly at 24--32 registers with zero stack and zero spills.
+
+\subsection{Cross-Vendor 1B-Token KV Scorer and Sampler Guardrail}
+
+Figure~\ref{fig:cross_vendor} and Table~\ref{tab:cross_vendor} compare standalone kernel latencies across all four GPU architectures, including the complete Apple~M4 Metal measurements across 4M, 100M, and 1B scales.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize]
+ % ===== Panel (a): 1B-Token 2-Level Binary KV Scorer (Log Scale) =====
+ \begin{scope}[xshift=0cm, yshift=0cm]
+  \node[anchor=center, font=\footnotesize\bfseries, text=mtNavy] at (3.1, 4.10) {(a) 1B-Token 2-Level KV Scorer (16.90~MiB, Log)};
+  \draw[->, thick, mtSlate] (0,0) -- (6.2,0);
+  \draw[->, thick, mtSlate] (0,0) -- (0,3.65);
+  \foreach \y/\lbl in {0.0/10, 1.05/30, 2.20/100, 3.25/300}{
+   \draw[dashed, gray!35] (0,\y) -- (6.05,\y);
+   \node[anchor=east, font=\scriptsize, mtSlate] at (-0.08,\y) {\lbl};
+  }
+  \node[rotate=90, anchor=south, font=\scriptsize, mtSlate] at (-0.65, 1.85) {Latency ($\mu$s, log scale)};
+  % Bar 1: Ada L4 18.64 us (warm L2) -> y=0.60
+  \fill[mtAmber!85] (0.40,0) rectangle (1.30,0.60);
+  \node[above, font=\scriptsize\bfseries, text=mtAmber!80!black, align=center] at (0.85,0.62) {18.64~$\mu$s\\[-2pt]\tiny (warm L2)};
+  \node[below, font=\scriptsize, align=center] at (0.85,-0.08) {Ada L4\\[-2pt]\tiny (ptxas only)};
+  % Bar 2: RTX 3090 26.30 us -> y=0.92
+  \fill[mtNavy!88] (1.90,0) rectangle (2.80,0.92);
+  \node[above, font=\scriptsize\bfseries, text=mtNavy] at (2.35,0.94) {26.30~$\mu$s};
+  \node[below, font=\scriptsize, align=center] at (2.35,-0.08) {RTX 3090\\[-2pt]\tiny (250~W)};
+  % Bar 3: RTX 2060 74.20 us -> y=1.92
+  \fill[mtTeal!85] (3.40,0) rectangle (4.30,1.92);
+  \node[above, font=\scriptsize\bfseries, text=mtTeal!90!black, align=center] at (3.85,1.94) {74.20~$\mu$s\\[-2pt]\tiny (569$\times$ ext.)};
+  \node[below, font=\scriptsize, align=center] at (3.85,-0.08) {RTX 2060\\[-2pt]\tiny (125~W)};
+  % Bar 4: Apple M4 201.35 us -> y=2.87
+  \fill[mtSlate!80] (4.90,0) rectangle (5.80,2.87);
+  \node[above, font=\scriptsize\bfseries, text=mtSlate, align=center] at (5.35,2.89) {201.35~$\mu$s\\[-2pt]\tiny (457$\times$ ext.)};
+  \node[below, font=\scriptsize, align=center] at (5.35,-0.08) {Apple M4\\[-2pt]\tiny (Metal)};
+ \end{scope}
+
+ % ===== Panel (b): Guardrail Latency (Linear Scale, generous gutter) =====
+ \begin{scope}[xshift=8.25cm, yshift=0cm]
+  \node[anchor=center, font=\footnotesize\bfseries, text=mtNavy] at (3.05, 4.10) {(b) 151K$\times$4 Guardrail (\texttt{0x40}/\texttt{0x30}/\texttt{0xCA}, Linear)};
+  \draw[->, thick, mtSlate] (0,0) -- (6.2,0);
+  \draw[->, thick, mtSlate] (0,0) -- (0,3.65);
+  \foreach \y/\lbl in {0.0/0, 0.825/5, 1.65/10, 2.475/15, 3.30/20}{
+   \draw[dashed, gray!35] (0,\y) -- (6.05,\y);
+   \node[anchor=east, font=\scriptsize, mtSlate] at (-0.08,\y) {\lbl};
+  }
+  \node[rotate=90, anchor=south, font=\scriptsize, mtSlate] at (-0.60, 1.85) {Latency ($\mu$s, linear)};
+  % Bar 1: RTX 3090 standalone 1.94 us + live 7.64 us
+  \fill[mtNavy!88] (0.28,0) rectangle (0.88,0.32);
+  \node[above, font=\scriptsize\bfseries, text=mtNavy] at (0.58,0.34) {1.94};
+  \fill[mtRed!80] (0.94,0) rectangle (1.54,1.26);
+  \node[above, font=\scriptsize\bfseries, text=mtRed!90!black, align=center] at (1.24,1.28) {7.64\\[-2pt]\tiny (live)};
+  \node[below, font=\scriptsize, align=center] at (0.91,-0.08) {RTX 3090\\[-2pt]\tiny (std / live)};
+  % Bar 2: RTX 2060 2.23 us
+  \fill[mtTeal!85] (2.05,0) rectangle (2.90,0.37);
+  \node[above, font=\scriptsize\bfseries, text=mtTeal!90!black] at (2.48,0.39) {2.23~$\mu$s};
+  \node[below, font=\scriptsize, align=center] at (2.48,-0.08) {RTX 2060\\[-2pt]\tiny (std)};
+  % Bar 3: Ada L4 5.32 us
+  \fill[mtAmber!85] (3.45,0) rectangle (4.30,0.88);
+  \node[above, font=\scriptsize\bfseries, text=mtAmber!80!black] at (3.88,0.90) {5.32~$\mu$s};
+  \node[below, font=\scriptsize, align=center] at (3.88,-0.08) {Ada L4\\[-2pt]\tiny (std)};
+  % Bar 4: Apple M4 16.07 us
+  \fill[mtSlate!80] (4.85,0) rectangle (5.70,2.65);
+  \node[above, font=\scriptsize\bfseries, text=mtSlate] at (5.28,2.67) {16.07~$\mu$s};
+  \node[below, font=\scriptsize, align=center] at (5.28,-0.08) {Apple M4\\[-2pt]\tiny (Metal)};
+ \end{scope}
+\end{tikzpicture}%
+}
+\caption{Standalone cross-vendor GPU latency for (a) the two-level one-billion-token binary KV page scorer (\texttt{0xC5}+\texttt{0xC3}, 16.90~MiB active working set backed by a 476.84~MiB leaf store; Ada~L4 runs warm inside its 48~MiB L2 cache and used \texttt{ptxas -v} spill checks only; ``ext.'' ratios compare against linearly extrapolated flat FP16) and (b) the 151,936-vocabulary four-role guardrail (\texttt{0x40}/\texttt{0x30}/\texttt{0xCA}; standalone CUDA runs read 185.5~KiB of input planes without FP32 logit writes, whereas the RTX~3090 ``live'' bar measures in-graph FP32 logit masking at 7.64~$\mu$s/step). All four vendors match the CPU oracles with zero bit mismatches.}
+\label{fig:cross_vendor}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Standalone cross-vendor GPU latencies for the hierarchical binary KV scorer (4M, 100M, and 1B tokens) and 151,936-vocabulary four-role guardrail (0 bit mismatches across 607,744 guardrail checks, 0 cross-tenant bleed). FP16 baselines differ by platform: L4 and RTX~3090 compare against \texttt{cuBLAS} $d{=}128$ FP16; RTX~2060 and Apple~M4 compare against custom $d{=}256$ FP16 kernels, and 1B speedups compare 2-level 1-bit scans against $10\times$ linearly extrapolated flat FP16. Ada~L4 verified 0 spills via \texttt{ptxas -v} only (\texttt{cuobjdump} flag error); RTX~3090 and RTX~2060 passed full \texttt{cuobjdump --dump-sass}.}
+\label{tab:cross_vendor}
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Hardware Tier & 4M Flat & 100M Flat & 1B 2-Level & 1B vs Flat & Guardrail & Spills / \\
+(Backend, FP16 Ref.) & (\texttt{0xC3}, $\mu$s) & (\texttt{0xC3}, $\mu$s) & (16.90~MiB, $\mu$s) & FP16 (ext.) & (151K$\times$4, $\mu$s) & Diffs \\
+\midrule
+Ada~L4 (\texttt{sm\_89}, $d{=}128$, warm L2) & 6.38 ($2.68\times$) & 196.34 ($7.82\times$) & \textbf{18.64} & --- & 5.32 & 0$^*$ / 0 \\
+RTX~3090 (\texttt{sm\_86}, 250~W, $d{=}128$) & \textbf{3.30} ($6.95\times$) & \textbf{67.04} ($6.93\times$) & 26.30 & --- & \textbf{1.94} & 0 / 0 \\
+RTX~2060 (\texttt{sm\_75}, 125~W, $d{=}256$) & 10.16 ($19.02\times$) & 204.30 ($20.66\times$) & 74.20 & 568.96$\times$ & 2.23 & 0 / 0 \\
+Apple~M4 (Metal UMA, $d{=}256$) & 20.54 ($18.14\times$) & 536.15 ($17.17\times$) & 201.35 & 457.24$\times$ & 16.07 & N/A / 0 \\
+\bottomrule
+\multicolumn{7}{@{}l@{}}{\scriptsize $^*$Ada~L4 confirmed 0 spills via \texttt{ptxas -v} only; live \texttt{cuobjdump --dump-sass} disassembly was incomplete on that run.}
+\end{tabular}
+\end{fittable}
+\end{table}
+
+On the one-billion-token two-level scorer, Ada~L4 completes the active kernel pair in 18.64~$\mu$s (12.17~$\mu$s level-1 \texttt{0xC5} plus 6.47~$\mu$s level-2 \texttt{0xC3}), Ampere RTX~3090 in 26.30~$\mu$s (33 verified \texttt{LOP3.LUT} SASS instructions across the four-kernel standalone suite), Turing RTX~2060 in 74.20~$\mu$s (107 \texttt{LOP3.LUT} instructions across the full Turing ISA microbenchmark suite; $568.96\times$ faster than the linearly extrapolated 42.20~ms flat $d=256$ FP16 scan), and Apple~M4 Metal in 201.35~$\mu$s ($457.24\times$ faster than its linearly extrapolated 92.07~ms flat $d=256$ FP16 scan, with 4M flat at 20.54~$\mu$s / $18.14\times$ and 100M flat at 536.15~$\mu$s / $17.17\times$).
+
+\paragraph{Critical 1B Microbenchmark Methodological Disclosures.}
+Three measurement caveats must accompany Table~\ref{tab:cross_vendor}:
+(1) \emph{Warm L2 bias on Ada~L4:} 16.90~MiB in 18.64~$\mu$s corresponds to 951~GB/s effective bandwidth---$3.17\times$ above Ada~L4's 300~GB/s GDDR6 peak---because the 16.90~MiB working set stays warm inside L4's 48~MiB L2 cache, which explains why a 300~GB/s L4 beat a 936~GB/s RTX~3090 (6~MiB L2) by 41\%. Under live serving L2 thrashing, Ada~L4 DRAM latency would exceed 59~$\mu$s.
+(2) \emph{Untimed CPU top-$K$ and pre-compacted gather:} the standalone 1B harness runs level-1 \texttt{topk} untimed on CPU and scans a pre-allocated 2.00~MiB contiguous leaf buffer rather than indirectly gathering scattered groups from the resident 476.84~MiB leaf store on GPU.
+(3) \emph{Synthetic recall benchmark:} in the synthetic recall test (100\% planted target page recall for \texttt{0xC5} vs.\ 0\% for majority vote across all four vendors), background super-pages enforced 75\% bit coherence across 4,096 tokens and planted 63 exact anti-query distractors; Section~\ref{sec:limits} analyzes the \texttt{0xC5} saturation curse on less coherent distributions.
+
+On the 151,936-vocabulary four-role guardrail (9 gates, 144~B I-cache, 0~B policy weight VRAM, 607,744 exact bit checks, 500/500 randomized contracts and tampered \texttt{0x40}$\to$\texttt{0xFF} / \texttt{0x30}$\to$\texttt{0xF0} certificates rejected), standalone kernel latency is 1.94~$\mu$s on RTX~3090, 2.23~$\mu$s on RTX~2060, 5.32~$\mu$s on Ada~L4, and 16.07~$\mu$s on Apple~M4.
+Note that the standalone CUDA harnesses read 189,920~B (185.5~KiB) of pre-built feature input planes (\texttt{in\_planes}) and do not write FP32 logits.
+Wired directly inside the live captured 35B CUDA graph on RTX~3090 (19--21 registers, 0 spills, 72 verified \texttt{LOP3.LUT} instructions across the guardrail variants), full-vocabulary FP32 logit masking executes in 7.64~$\mu$s/step, moving 64K loop-free decode from 270.56 to 269.75~tok/s ($-0.30\%$, $+11.1~\mu$s/token) with $+0.0$~MiB VRAM delta and 512/512 default-OFF bit-exact parity.
+Because the baseline prompt already emitted 0/7,565 forbidden tokens (producing 512/512 identical tokens under role 1, with host-side telemetry counting 14 non-graphed steps / 69 masked rows), this live A/B establishes zero-VRAM graph-capturable overhead rather than active adversarial interception.
+On Turing RTX~2060 at 64K context, live guardrail serving ran at 72.94 vs.\ 74.36~tok/s with 0~B VRAM delta and natural EOS, though the two arms executed disjoint prompt seeds (4,023 vs.\ 13,808 generated tokens).
+
+\subsection{Live 64K to 4M Serving Curve and the \texorpdfstring{\texttt{0xEB}}{0xEB} Coda-Sticky Cure}
+
+We integrated both the raw \texttt{0xC5}/\texttt{0xC3} pre-scorer (149 hot \texttt{sm\_86} kernels audited at 0 spills) and the upgraded \texttt{0xEB} Coda-sticky build (165 hot \texttt{sm\_86} kernels audited at 0 spills: 173 \texttt{LOP3.LUT} in the \texttt{0xC5} super-page kernel, 79 in the \texttt{0xC3} leaf kernel, 170 in the \texttt{0xEB} sticky leaf kernel including 48 explicit \texttt{0xEB} immediates, 72 in the guardrail kernel, plus 43 \texttt{LDG.E.EF} streaming load hints; 512/512 default-OFF parity and 512/512 run-to-run restart determinism) into Haro Engine on the 250.00~W RTX~3090.
+Figure~\ref{fig:cliff_and_curve}(b) and Table~\ref{tab:live_curve} present both the raw unsticky ablation and the \texttt{0xEB} Coda-sticky results, including multi-stream $C=2$ and $C=4$ concurrency and cold time-to-first-token (TTFT).
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize]
+ % ===== Panel (a): Linear Gate-Count Scaling (NO L1I Cliff!) =====
+ \begin{scope}[xshift=0cm, yshift=0cm]
+  \node[anchor=center, font=\footnotesize\bfseries, text=mtNavy] at (3.1, 4.10) {(a) Gate-Count Sweep (Linear, No L1I Cliff)};
+  \draw[->, thick, mtSlate] (0,0) -- (6.2,0);
+  \draw[->, thick, mtSlate] (0,0) -- (0,3.65);
+  % X axis: 0..6400 gates -> x = G / 1066.67 (6144 -> 5.76)
+  % Y axis: 0..45 us -> y = us * 0.075 (40 -> 3.00)
+  \foreach \y/\lbl in {0.0/0, 0.75/10, 1.50/20, 2.25/30, 3.00/40}{
+   \draw[dashed, gray!35] (0,\y) -- (6.05,\y);
+   \node[anchor=east, font=\scriptsize, mtSlate] at (-0.08,\y) {\lbl};
+  }
+  \foreach \x/\lbl in {0.24/256, 0.96/1K, 1.92/2K, 3.84/4K, 5.76/6K}{
+   \draw[gray!50] (\x,0) -- (\x,-0.08);
+   \node[below, font=\scriptsize, mtSlate] at (\x,-0.08) {\lbl};
+  }
+  \node[below, font=\scriptsize, mtSlate] at (3.1,-0.45) {Compiled \texttt{LOP3.LUT} Gates $G$ (SM L1I = 128~KiB)};
+  \node[rotate=90, anchor=south, font=\scriptsize, mtSlate] at (-0.62, 1.85) {Kernel Latency ($\mu$s)};
+  % Static 32 KiB L0I budget vertical line at G=2048 -> x=1.92
+  \draw[densely dotted, thick, mtSlate] (1.92,0) -- (1.92,3.42);
+  \node[anchor=west, font=\tiny, text=mtSlate, align=left] at (2.00,3.26) {Static 32~KiB L0I cap ($2{,}048$)};
+  % Ada L4 curve: (256,5.79), (1024,8.47), (4096,27.21), (6144,39.71)
+  \draw[very thick, mtAmber] (0.24,0.434) -- (0.96,0.635) -- (3.84,2.041) -- (5.76,2.978);
+  \foreach \x/\y in {0.24/0.434, 0.96/0.635, 3.84/2.041, 5.76/2.978}{
+   \fill[mtAmber] (\x,\y) circle (2.2pt);
+  }
+  % RTX 3090 curve: (256,3.38), (1024,6.91), (4096,20.92), (6144,30.26)
+  \draw[very thick, mtNavy] (0.24,0.254) -- (0.96,0.518) -- (3.84,1.569) -- (5.76,2.270);
+  \foreach \x/\y in {0.24/0.254, 0.96/0.518, 3.84/1.569, 5.76/2.270}{
+   \fill[mtNavy] (\x,\y) circle (2.2pt);
+  }
+  % Clean non-overlapping legend box in open lower-right space
+  \fill[white, draw=gray!40, rounded corners=2pt] (2.15,0.16) rectangle (6.05,1.04);
+  \draw[very thick, mtAmber] (2.28,0.80) -- (2.66,0.80);
+  \fill[mtAmber] (2.47,0.80) circle (1.8pt);
+  \node[anchor=west, font=\tiny, text=mtAmber!80!black] at (2.72,0.80) {Ada L4: 39.71~$\mu$s (6.10/1K)};
+  \draw[very thick, mtNavy] (2.28,0.40) -- (2.66,0.40);
+  \fill[mtNavy] (2.47,0.40) circle (1.8pt);
+  \node[anchor=west, font=\tiny, text=mtNavy] at (2.72,0.40) {RTX 3090: 30.26~$\mu$s (4.56/1K)};
+ \end{scope}
+
+ % ===== Panel (b): Live 250W RTX 3090 QSA Scan & 4M 0xEB Cure =====
+ \begin{scope}[xshift=8.25cm, yshift=0cm]
+  \node[anchor=center, font=\footnotesize\bfseries, text=mtNavy] at (3.1, 4.10) {(b) Live 250~W RTX~3090 QSA Scan ($C{=}1$)};
+  \draw[->, thick, mtSlate] (0,0) -- (6.2,0);
+  \draw[->, thick, mtSlate] (0,0) -- (0,3.65);
+  % Y axis: 0..850 us -> y = us / 250.0 (800 -> 3.20)
+  \foreach \y/\lbl in {0.0/0, 0.8/200, 1.6/400, 2.4/600, 3.2/800}{
+   \draw[dashed, gray!35] (0,\y) -- (6.05,\y);
+   \node[anchor=east, font=\scriptsize, mtSlate] at (-0.08,\y) {\lbl};
+  }
+  % X axis categorical: 64K=0.7, 256K=2.1, 1M=3.5, 4M=4.9
+  \foreach \x/\lbl in {0.7/64K, 2.1/256K, 3.5/1M, 4.9/4M}{
+   \draw[gray!50] (\x,0) -- (\x,-0.08);
+   \node[below, font=\scriptsize, mtSlate] at (\x,-0.08) {\lbl};
+  }
+  \node[below, font=\scriptsize, mtSlate] at (3.05,-0.45) {Served Context (\texttt{Qwen4-35B-A3B}, 250~W)};
+  \node[rotate=90, anchor=south, font=\scriptsize, mtSlate] at (-0.68, 1.85) {Mean QSA Scan ($\mu$s)};
+  % Baseline curve: 64K=265.7 (1.06), 256K=368.7 (1.47), 1M=428.7 (1.71), 4M=774.9 (3.10)
+  \draw[very thick, mtRed] (0.7,1.06) -- (2.1,1.47) -- (3.5,1.71) -- (4.9,3.10);
+  \foreach \x/\y in {0.7/1.06, 2.1/1.47, 3.5/1.71, 4.9/3.10}{
+   \fill[mtRed] (\x,\y) circle (2.2pt);
+  }
+  \node[right, font=\tiny\bfseries, text=mtRed] at (5.00,3.10) {774.9~$\mu$s};
+  % Raw 0xC5/0xC3 curve: 64K=174.8 (0.70), 256K=170.6 (0.68), 1M=214.9 (0.86), 4M=239.0 (0.96)
+  \draw[thick, dashed, mtAmber] (0.7,0.70) -- (2.1,0.68) -- (3.5,0.86) -- (4.9,0.96);
+  \foreach \x/\y in {0.7/0.70, 2.1/0.68, 3.5/0.86, 4.9/0.96}{
+   \fill[mtAmber] (\x,\y) circle (2.0pt);
+  }
+  \node[right, font=\tiny\bfseries, text=mtAmber!80!black] at (5.00,0.82) {239.0~$\mu$s};
+  % 0xEB Coda-sticky curve: 256K=180.6 (0.72), 1M=239.6 (0.96), 4M=296.7 (1.19)
+  \draw[very thick, mtTeal] (2.1,0.72) -- (3.5,0.96) -- (4.9,1.19);
+  \foreach \x/\y in {2.1/0.72, 3.5/0.96, 4.9/1.19}{
+   \fill[mtTeal] (\x,\y) circle (2.3pt);
+  }
+  \node[right, font=\tiny\bfseries, text=mtTeal!90!black] at (5.00,1.32) {296.7~$\mu$s};
+  % Clean legend box in open upper-left whitespace, strictly left of red curve
+  \fill[white, draw=gray!40, rounded corners=2pt] (0.18,2.24) rectangle (3.78,3.52);
+  \draw[very thick, mtRed] (0.30,3.26) -- (0.68,3.26);
+  \fill[mtRed] (0.49,3.26) circle (1.8pt);
+  \node[anchor=west, font=\tiny, text=mtRed] at (0.74,3.26) {Base (4M: 170.5~tok/s)};
+  \draw[very thick, mtTeal] (0.30,2.87) -- (0.68,2.87);
+  \fill[mtTeal] (0.49,2.87) circle (1.8pt);
+  \node[anchor=west, font=\tiny, text=mtTeal!90!black] at (0.74,2.87) {\texttt{0xEB} (4M: 205.4, +20.5\%)};
+  \draw[thick, dashed, mtAmber] (0.30,2.48) -- (0.68,2.48);
+  \fill[mtAmber] (0.49,2.48) circle (1.8pt);
+  \node[anchor=west, font=\tiny, text=mtAmber!80!black] at (0.74,2.48) {Raw (4M: 154.3, churn)};
+ \end{scope}
+\end{tikzpicture}%
+}
+\caption{(a) Compiled gate-count latency sweep ($G=256$ to $6{,}144$ gates, 0~B weight VRAM, 0 parity diffs) on Ada~L4 and Ampere RTX~3090: latency scales linearly across the entire range with identical marginal slopes (6.10 and 4.56~$\mu$s per 1K gates) and no observed L1I cliff; the vertical line marks the conservative static 32~KiB L0I co-residency cap. (b) Live 250~W RTX~3090 QSA page-scan latency on \texttt{Qwen4-35B-A3B} (64K baseline from Part~A; 256K--4M baseline from Part~B; see Table~\ref{tab:live_curve}): raw \texttt{0xC5}/\texttt{0xC3} cuts 4M scan $3.29\times$ but regresses 4M decode via Coda churn, whereas \texttt{0xEB} Coda-sticky maintains a $2.61\times$ scan cut while lifting 4M decode $+20.5\%$ to 205.44~tok/s.}
+\label{fig:cliff_and_curve}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Live end-to-end \texttt{Qwen4-35B-A3B} serving A/B on 250.00~W RTX~3090 (greedy \texttt{seed=0}, 131,072 output budget, 144~MiB auto-Coda active at 4M where the engine reports 56.3\% host-KV residency, 0 timed-cell swaps). Top block: earlier raw unsticky \texttt{0xC5}/\texttt{0xC3} ablation ($C=1$, single disjoint prompt seed per arm). Bottom block: current \texttt{0xEB} Coda-sticky build across $C=1$ and multi-stream $C=2$/$C=4$. Bold marks the faster loop-free decode and scan arm per context.}
+\label{tab:live_curve}
+\begin{fittable}
+\begin{tabular}{@{}llrrrrrrr@{}}
+\toprule
+Context & Arm & Cold TTFT & Warm T2 & Full / LF Decode & QSA Scan & Scan & Coda Hit & Peak VRAM \\
+(Conc.) & & (s) & TTFT (s) & (tok/s, agg.) & ($\mu$s) & Cut & (\%) & (MiB) \\
+\midrule
+\multicolumn{9}{@{}l@{}}{\emph{Part A: Earlier Raw Unsticky \texttt{0xC5}/\texttt{0xC3} Ablation ($C=1$, 0\% super-page pruning at 64K--256K)}} \\
+64K ($C{=}1$) & Baseline (\texttt{lop3=0}) & 16.21 & 0.111 & 253.35 / 253.35 & 265.70 & $1.00\times$ & OFF & 18,764 \\
+64K ($C{=}1$) & Raw \texttt{LOP3} (\texttt{lop3=1}) & 16.22 & 0.110 & \textbf{258.05} / \textbf{258.05} & \textbf{174.78} & \textbf{1.52$\times$} & OFF & 18,766 \\
+256K ($C{=}1$) & Baseline (\texttt{lop3=0}) & 62.66 & 0.143 & 243.55 / 243.55 & 352.73 & $1.00\times$ & OFF & 20,164 \\
+256K ($C{=}1$) & Raw \texttt{LOP3} (\texttt{lop3=1}) & 62.81 & 0.137 & \textbf{262.33} / \textbf{262.33} & \textbf{170.57} & \textbf{2.07$\times$} & OFF & 20,168 \\
+1M ($C{=}1$) & Baseline (\texttt{lop3=0}) & 250.21 & 0.273 & \textbf{224.41} / \textbf{224.41} & 428.89 & $1.00\times$ & OFF & 22,848 \\
+1M ($C{=}1$) & Raw \texttt{LOP3} (loop$^\dagger$) & 250.03 & 0.460 & 157.28 / 208.66 & \textbf{214.87} & \textbf{2.00$\times$} & OFF & 22,848 \\
+4M ($C{=}1$) & Baseline (\texttt{lop3=0}) & 999.72 & 0.817 & \textbf{173.92} / \textbf{173.92} & 786.25 & $1.00\times$ & 63.30 & 22,884 \\
+4M ($C{=}1$) & Raw \texttt{LOP3} (churn) & 999.46 & 0.771 & 154.28 / 154.28 & \textbf{238.97} & \textbf{3.29$\times$} & 26.61 & 22,884 \\
+\midrule
+\multicolumn{9}{@{}l@{}}{\emph{Part B: \texttt{0xEB} Coda-Sticky + Dead-Zone Build ($C=1$ and Multi-Stream $C=2$/$C=4$, 0 repeat loops)}} \\
+256K ($C{=}1$) & Baseline (\texttt{lop3=0}) & 67.28 & 0.139 & \textbf{252.41} / \textbf{252.41} & 368.65 & $1.00\times$ & OFF & 20,164 \\
+256K ($C{=}1$) & \texttt{0xEB} Sticky & 62.41 & 0.139 & 249.68 / 249.68 & \textbf{180.64} & \textbf{2.04$\times$} & OFF & 20,184 \\
+1M ($C{=}1$) & Baseline (\texttt{lop3=0}) & 249.58 & 0.273 & 217.08 / 217.08 & 428.68 & $1.00\times$ & OFF & 22,848 \\
+1M ($C{=}1$) & \texttt{0xEB} Sticky & 249.80 & 0.269 & \textbf{223.51} / \textbf{223.51} & \textbf{239.58} & \textbf{1.79$\times$} & OFF & 22,848 \\
+4M ($C{=}1$) & Baseline (\texttt{lop3=0}) & 997.80 & 0.796 & 170.46 / 170.46 & 774.89 & $1.00\times$ & 67.87 & 22,884 \\
+4M ($C{=}1$) & \texttt{0xEB} Sticky & 996.32 & 0.760 & \textbf{205.44} / \textbf{205.44} & \textbf{296.66} & \textbf{2.61$\times$} & 70.07 & 22,884 \\
+4M ($C{=}1$) & \texttt{0xEB} + \texttt{LDG.E.EF} & 997.28 & 0.785 & 203.39 / 203.39 & 299.12 & $2.59\times$ & 70.78 & 22,884 \\
+\midrule
+1M ($C{=}2$) & Baseline (\texttt{lop3=0}) & --- & --- & \textbf{280.78} (140.39/str.) & 676.40 & $1.00\times$ & OFF & 23,016 \\
+1M ($C{=}2$) & \texttt{0xEB} Sticky & --- & --- & 276.00 (138.00/str.) & \textbf{288.06} & \textbf{2.35$\times$} & OFF & 23,046 \\
+256K ($C{=}4$) & Baseline (\texttt{lop3=0}) & --- & --- & 314.99 (78.75/str.) & 938.82 & $1.00\times$ & OFF & 23,276 \\
+256K ($C{=}4$) & \texttt{0xEB} Sticky & --- & --- & \textbf{340.52} (85.13/str.) & \textbf{238.67} & \textbf{3.93$\times$} & OFF & 23,088 \\
+\bottomrule
+\multicolumn{9}{@{}l@{}}{\scriptsize $^\dagger$Raw unsticky 1M hit repeat loops on two consecutive attempts (\texttt{loop\_onset\_idx}=5,121 and 1,759); \texttt{est\_host\_frac}=0.0 (Coda OFF).}
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Table~\ref{tab:live_curve} exposes three concrete systems lessons that standalone microbenchmarks miss:
+\begin{enumerate}
+ \item \emph{Level-1 \texttt{0xC5} selectivity activates only past 512K:} in Part~A at 64K (17.3/17.3 super-pages kept) and 256K (64.9/64.9 kept), \texttt{super\_topk=128} exceeded the total super-page count, so \texttt{0xC5} pruned 0\% of super-pages; all 64K--256K scan cuts came solely from leaf-level \texttt{0xC3} candidate reduction. Moreover, comparing Part~A and Part~B baselines at 256K (243.55 vs.\ 252.41~tok/s, with Part~B \texttt{0xEB} at 249.68~tok/s despite an 8.0\% shorter per-window verify time of 15.99 vs.\ 17.38~ms) reveals roughly 3.6\% single-seed disjoint-prompt variance under speculative decoding (also reflected in charged Cold TTFT including inter-arm cooldowns: 127.09 vs.\ 73.44~s in Part~A at 256K).
+ \item \emph{Raw 1-bit scoring fails at 1M and 4M for two distinct reasons:} at 1M, 0\% of KV pages resided in host RAM (\texttt{est\_host\_frac=0.0}, Coda OFF), yet noisy raw 1-bit sign scoring triggered repeat loops on two consecutive attempts (\texttt{loop\_onset\_idx}=5,121 and 1,759), dropping full decode $-29.9\%$ (224.41 to 157.28~tok/s) and inflating warm Turn-2 TTFT from 0.273 to 0.460~s. At 4M, where 56.3\% of KV pages spilled to host RAM, raw 1-bit query flips collapsed Coda's hit rate from 63.30\% to 26.61\%, dragging decode down $-11.3\%$ (173.92 to 154.28~tok/s) despite a $3.29\times$ scan cut.
+ \item \emph{\texttt{0xEB} temporal stickiness and dead-zone masking cure both regimes:} in Part~B, \texttt{0xEB} Coda-sticky eliminates the 1M repeat loops (lifting 1M decode $+3.0\%$ from 217.08 to 223.51~tok/s at $1.79\times$ scan cut) and raises the 4M Coda hit rate from 67.87\% to 70.07\% ($3.34\times$ PCIe traffic cut), lifting sustained 4M loop-free decode by $+20.5\%$ from 170.46 to 205.44~tok/s ($2.61\times$ scan cut, verify window $25.25 \to 21.43$~ms). Adding \texttt{LDG.E.EF} hints further trims verify time to 21.05~ms (70.78\% Coda hit, 203.39~tok/s). Under multi-stream concurrency, 256K $C=4$ cuts scan time $3.93\times$ and lifts aggregate decode $+8.1\%$ ($314.99 \to 340.52$~tok/s, though 85.13~tok/s/stream remains below a 120~tok/s/stream per-user target), while 1M $C=2$ keeps both arms above 120~tok/s/stream ($140.39$ vs.\ $138.00$~tok/s/stream, $2.35\times$ scan cut).
+\end{enumerate}
+
+\subsection{Verified Auxiliary Bitwise Microbenchmarks}
+
+Table~\ref{tab:microgcpu} reports the two remaining standalone zero-spill bitwise microbenchmarks that passed code and baseline audit: the 32-way \texttt{0x10} branch-pruning swarm mask and the 448-gate instruction-encoded Boolean network (\emph{Logic-LoRA}).
+Three earlier microbenchmarks---a bit-parallel DFA harness, an in-register 32-bit-key XOR stream obfuscator, and an FP16 MLP speedup ratio---were removed from Table~\ref{tab:microgcpu} after audit uncovered harness and baseline defects (Section~\ref{sec:limits}).
+
+\begin{table}[t]
+\centering
+\caption{Audited standalone zero-spill silicon microbenchmarks for the 32-way \texttt{0x10} branch-pruning swarm mask and the 448-gate instruction-encoded Boolean network (7.88~KiB code, 24 registers, 0~B weight VRAM, 0~B shared memory). Ada~L4 verified 0 spills via \texttt{ptxas -v} only.}
+\label{tab:microgcpu}
+\begin{fittable}
+\begin{tabular}{@{}llrrrl@{}}
+\toprule
+Primitive & Silicon Tier & Latency & Scale / Throughput & Spills & Verification Notes \\
+\midrule
+32-Way \texttt{0x10} Swarm & Ada~L4 (\texttt{sm\_89}) & 6.25~$\mu$s & 2,097,152 branches & 0$^*$ & 0 diffs, 0 branch resurrections \\
+32-Way \texttt{0x10} Swarm & RTX~3090 (250~W) & \textbf{2.48~$\mu$s} & 2,097,152 branches & 0 & 0 diffs, 0 branch resurrections \\
+\midrule
+448-Gate Kernel ($B{=}1$) & RTX~3090 (250~W) & 2.18~$\mu$s & 0.21~G~gates/s & 0 & 455 \texttt{LOP3.LUT}, 24 regs, 0~B VRAM \\
+448-Gate Kernel ($B{=}65{,}536$) & RTX~3090 (250~W) & 4.03~$\mu$s & \textbf{7,277.2~G~gates/s} & 0 & 7.88~KiB code, 0 CPU-GPU diffs \\
+\bottomrule
+\multicolumn{6}{@{}l@{}}{\scriptsize $^*$Ada~L4 confirmed 0 spills via \texttt{ptxas -v} only; \texttt{cuobjdump} live disassembly failed on that run.}
+\end{tabular}
+\end{fittable}
+\end{table}
+
+On RTX~3090, 32-way \texttt{0x10} swarm pruning evaluates 2,097,152 branches in 2.48~$\mu$s (6.25~$\mu$s on Ada~L4) with zero bit mismatches and zero branch resurrections.
+At batch $B=65{,}536$, the compiled 448-gate \texttt{LOP3.LUT} network (455 SASS instructions in 7.88~KiB, 24 registers, 0~B weight/shared VRAM) sustains 7,277.2~G~gates/s in 4.03~$\mu$s (2.18~$\mu$s at $B=1$) with zero CPU-GPU mismatches.
+
+\subsection{Gate-Count Scaling and Four-Architecture Offline SASS Audit}
+
+Figure~\ref{fig:cliff_and_curve}(a) and Table~\ref{tab:cliff_and_compiler} report the full compiled gate-count sweep across both Ada~L4 and Ampere RTX~3090 alongside the offline four-architecture \texttt{nvcc -cubin -O3} + \texttt{cuobjdump --dump-sass} audit of our prototype emitter's fused three-stage CUDA output (Guardrail + Keccak-$\chi$ + Pinball).
+
+\begin{table}[t]
+\centering
+\caption{Left: compiled gate-count latency sweep ($G=256$ to $6{,}144$, 0~B weight VRAM, 0 parity diffs) on Ada~L4 (\texttt{ptxas}-only spill audit) and Ampere RTX~3090 (full SASS audit), showing strictly linear marginal cost per 1K gates and no observed L1I cliff (SM L1I is 128~KiB). Right: offline \texttt{nvcc -cubin -O3} + \texttt{cuobjdump --dump-sass} audit of the current prototype emitter's fused 3-stage CUDA kernel (\texttt{fused\_3stage.cu}) across four CUDA architectures.}
+\label{tab:cliff_and_compiler}
+\begin{fittable}
+\begin{tabular}{@{}rrrrrr@{\hspace{1.4em}}lrrrr@{}}
+\toprule
+\multicolumn{6}{c}{Gate-Count Scaling Sweep (Linear Through 96~KiB)} & \multicolumn{5}{c}{Prototype Emitter Fused 3-Stage SASS} \\
+\cmidrule(r){1-6}\cmidrule(l){7-11}
+Gates $G$ & Code & L4 & L4 / 1K & 3090 & 3090 / 1K & Arch & Regs & Stack/ & \texttt{LOP3} & \texttt{LDL}/ \\
+ & (KiB) & ($\mu$s) & ($\mu$s) & ($\mu$s) & ($\mu$s) & & & LMEM & SASS & \texttt{STL} \\
+\midrule
+256 & 4.0 & 5.79 & 22.60 & 3.38 & 13.20 & \texttt{sm\_75} & 22 & 0~B / 0~B & 19 & 0 / 0 \\
+1,024 & 16.0 & 8.47 & 8.28 & 6.91 & 6.75 & \texttt{sm\_80} & 21 & 0~B / 0~B & 19 & 0 / 0 \\
+4,096 & 64.0 & 27.21 & 6.64 & 20.92 & 5.11 & \texttt{sm\_86} & 22 & 0~B / 0~B & 19 & 0 / 0 \\
+6,144 & 96.0 & 39.71 & 6.46 & 30.26 & 4.93 & \texttt{sm\_89} & 22 & 0~B / 0~B & 19 & 0 / 0 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Crucially, total latency divided by gate count falls monotonically across all four measured points on both GPUs---from 22.60 down to 6.46~$\mu$s per 1,000 gates on Ada~L4 and from 13.20 down to 4.93~$\mu$s per 1,000 gates on RTX~3090.
+Marginal latency per 1,000 gates is flat: on Ada~L4, both $1{,}024 \to 4{,}096$ and $4{,}096 \to 6{,}144$ cost exactly 6.100~$\mu$s/1K gates; on RTX~3090, all three intervals cost 4.60, 4.56, and 4.56~$\mu$s/1K gates ($R^2 = 0.999999$).
+Because 96~KiB remains below Ampere and Ada's 128~KiB SM L1 instruction cache (and $G=2{,}048$ was not swept), these measurements demonstrate clean linear instruction throughput rather than an instruction-cache cliff.
+On the right half of Table~\ref{tab:cliff_and_compiler}, the current emitter's \texttt{fused\_3stage.cu} compiles cleanly via offline \texttt{nvcc} + \texttt{cuobjdump --dump-sass} across \texttt{sm\_75}, \texttt{sm\_80}, \texttt{sm\_86}, and \texttt{sm\_89} to 21--22 registers, 0~B stack/local memory, 0 \texttt{LDL}/\texttt{STL} spills, and 19 live \texttt{LOP3.LUT} SASS instructions.
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+Mechanized verification of compilers and GPU kernels ranges from CompCert's end-to-end verified C compiler~\cite{leroy2009compcert} and Necula's proof-carrying code~\cite{necula1997pcc} to Lean~4~\cite{demoura2021lean4} formalizations of GPU tensor kernels such as TensorLean~\cite{tensorlean2026} and zero-LUT trellis codecs~\cite{tenorio2026mih1tqt,tenorio2026moe2dense}.
+Our work complements those lines by specifying three-input Boolean control primitives and four-vendor opcode equivalences~\cite{nvidia_ptx_isa,apple_msl,arm_neon} in Lean~4, while explicitly keeping code generation and vendor compilation inside a documented TCB.
+
+For long-context KV page selection, PagedAttention~\cite{vllm2023}, SealKV~\cite{sealkv2026}, and Splat-KV~\cite{tenorio2026splatkv} manage paged and compressed KV caches, while Quest~\cite{tang2024quest} bounds page relevance with FP16 min/max key envelopes.
+Our two-level \texttt{0xC5}/\texttt{0xC3} scorer adapts the min/max envelope principle to 1-bit SimHash-style sign signatures~\cite{charikar2002simhash} via single-instruction bitwise OR/AND bounds, and adds \texttt{0xEB} residency stickiness for host-paged serving.
+For structured generation and token filtering, Outlines~\cite{willard2023outlines} and XGrammar~\cite{dong2024xgrammar} precompute or split grammar bitmasks to keep host overhead low; our live guardrail investigates instruction-encoded policy masks inside captured CUDA graphs.
+Finally, Deep Differentiable Logic Gate Networks (DiffLogic)~\cite{petersen2022difflogic} train neural networks of 2-input logic gates compiled into zero-weight bitwise code; our 448-gate \texttt{LOP3.LUT} network extends that zero-VRAM paradigm to native 3-input GPU instructions, while FastKernels~\cite{oliaro2026fastkernels} underscores why isolated microbenchmarks must be validated in live serving---directly echoed by our raw-sign 1M/4M failures and \texttt{0xEB} fix.
+
+% ==============================================================================
+\section{Limitations, Excluded Benchmarks, and Open Work}
+\label{sec:limits}
+% ==============================================================================
+
+A rigorous evaluation of bitwise serving kernels requires stating every verified boundary, unmeasured gap, and removed defect:
+\begin{enumerate}
+ \item \textbf{TCB Gap and Unexecuted Emitter Targets.} Lean~4 verifies our semantic models and algebraic invariants, not the Python emitter, the hand-written Haro C++/CUDA/Metal kernels, or vendor compilers. Although emitted \texttt{.cu}, \texttt{.metal}, \texttt{.h}, and \texttt{.v} artifacts now pass 32-bit cross-backend differential testing (100,000 vectors / 9.6M bits, 0 mismatches), emitted \texttt{.metal} and ARM NEON \texttt{.h} headers have not yet been compiled or run on silicon, the CoW arena has only been tested on CPU, and physical FPGA place-and-route timing ($F_{\max}$, area, power) remains unmeasured.
+ \item \textbf{Super-Page Saturation Curse, Billion-Token Harness Bias, and Plain-C++ Ablation.} For $G=64$ independent leaves with per-bit flip probability $p=0.10$, $(1-0.10)^{64} = 0.0012$, forcing 99.88\% of bits to vary across a super-page so $M_{\mathrm{or}} \to \mathbf{1}$ and $M_{\mathrm{and}} \to \mathbf{0}$, collapsing \texttt{0xC5} selectivity toward 0\%. Profiling real LLM KV sign coherence across $G \in \{8,16,32,64\}$, benchmarking cold-L2 end-to-end GPU \texttt{topk} + indirect gather from the 476.84~MiB leaf store, comparing against Quest-style 2-level FP16 envelopes with uniform $d=128$ baselines, and running an \texttt{nvcc -O3} plain-CUDA-C++ vs.\ inline-PTX \texttt{lop3.b32} ablation remain open work.
+ \item \textbf{Guardrail BPE Limitation and Non-Adversarial Live Test.} Deriving token safety features solely from \texttt{token\_id} works for synthetic role rules but cannot express arbitrary semantic safety policies on frequency-ordered BPE vocabularies without vocabulary permutation or compact VRAM bitplane tables. Moreover, live RTX~3090 guardrail runs used a prompt where baseline already emitted zero forbidden tokens; paired adversarial interception tests remain open.
+ \item \textbf{Single-Seed Variance and Public Long-Context Accuracy.} Because 1-bit binary pre-scoring is lossy---and triggered repeat loops on 2/2 raw-sign 1M runs before \texttt{0xEB} dead-zone masking cured them---matched-prompt multi-seed ($N \ge 3$) variance studies and full public long-context accuracy benchmarks (RULER, LongBench~v2) comparing FP16 QSA against \texttt{0xEB} Coda-sticky remain required before claiming quality-neutral deployment.
+ \item \textbf{Three Microbenchmarks Excluded From This Revision.} During internal audit, we removed three earlier standalone benchmarks rather than reporting flawed metrics: (a) a bit-parallel DFA harness that read 38~KiB of mask VRAM while double-counting 32-bit words across states and tokens ($32\times$ fewer checks than claimed), (b) an unauthenticated 32-bit-key XOR stream obfuscator timed on a 4~MiB buffer inside Ada~L4's 48~MiB L2 cache (which is neither cryptographically secure nor DRAM-bound), and (c) an FP16 MLP speedup ratio measured against a naive 0.323~TFLOPS (0.45\% of peak) hand-written kernel instead of \texttt{cuBLAS} Tensor Cores. Re-benchmarking corrected DFA, standard 128/256-bit cold-DRAM crypto, and \texttt{cuBLAS} baselines is deferred to a follow-up revision, alongside sweeping gate counts past 128~KiB with hardware I-cache miss counters and re-running Ada~L4 with \texttt{cuobjdump --dump-sass}.
+\end{enumerate}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Mapping three-input Boolean serving control paths onto mechanized Lean~4 specifications and native hardware logic instructions (\texttt{LOP3.LUT}, Metal \texttt{bitselect}, and synthesizable \texttt{LUT3} RTL) provides exact semantic assurance against subtle cross-vendor bit-ordering defects and delivers concrete live-serving speedups once cache dynamics are respected.
+While raw one-bit query scoring suffers repeat loops at 1M and Coda cache churn at 4M on a 250~W RTX~3090, combining dead-zone query hysteresis with verified \texttt{0xEB} residency stickiness restores 70.07\% Coda cache hits and lifts sustained 4M decode by $+20.5\%$ to 205.44~tok/s at $2.61\times$ lower scan latency, while a zero-weight-VRAM nine-gate guardrail executes inside captured CUDA graphs at $-0.30\%$ decode overhead.
+Keeping the TCB boundary, single-seed variance, warm-L2 microbenchmark bias, and open public-accuracy requirements explicit defines a realistic engineering path toward formally grounded, bandwidth-frugal LLM serving runtimes.
+
+\noindent\textbf{Open-Source Availability.} Formal Lean~4.36.0 specifications (eight verified suites), multi-target prototype emitter scripts, and Apache-2.0 kernel resources are maintained at \url{https://github.com/MuThetaLabs/mih} and \url{https://github.com/MuThetaLabs/papers}.
+
+\let\oldthebibliography\thebibliography
+\renewcommand\thebibliography[1]{\oldthebibliography{#1}\setlength{\itemsep}{2pt}\setlength{\parskip}{0pt}}
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

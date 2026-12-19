@@ -1,0 +1,127 @@
+\begin{thebibliography}{10}
+
+\bibitem{apple_msl}
+Apple Inc.
+\newblock {\em Metal Shading Language Specification, Version 3.2}, 2024.
+\newblock Bitwise \texttt{bitselect} and SIMD-group operations.
+
+\bibitem{arm_neon}
+Arm Limited.
+\newblock {\em Arm Architecture Reference Manual for {A}-profile Architecture},
+  2024.
+\newblock Advanced SIMD bitwise instructions \texttt{BSL}, \texttt{EOR},
+  \texttt{BIC}, and \texttt{ORN}.
+
+\bibitem{bertoni2011keccak}
+Guido Bertoni, Joan Daemen, Micha{\"e}l Peeters, and Gilles~Van Assche.
+\newblock The {Keccak} reference (version 3.0).
+\newblock NIST SHA-3 Competition Submission, 2011.
+
+\bibitem{charikar2002simhash}
+Moses~S. Charikar.
+\newblock Similarity estimation techniques from rounding algorithms.
+\newblock In {\em Proceedings of the 34th Annual ACM Symposium on Theory of
+  Computing (STOC)}, pages 380--388, 2002.
+
+\bibitem{demoura2021lean4}
+Leonardo de~Moura and Sebastian Ullrich.
+\newblock The {Lean~4} theorem prover and programming language.
+\newblock In {\em Automated Deduction -- CADE 28}, pages 625--635, 2021.
+
+\bibitem{dong2024xgrammar}
+Yixin Dong, Charlie~F. Ruan, Yaxing Cai, Ruihang Lai, Ziyi Xu, Yilong Zhao, and
+  Tianqi Chen.
+\newblock {XGrammar}: Flexible and efficient structured generation engine for
+  large language models.
+\newblock {\em arXiv preprint arXiv:2411.15100}, 2024.
+
+\bibitem{vllm2023}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph~E. Gonzalez, Hao Zhang, and Ion Stoica.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In {\em ACM Symposium on Operating Systems Principles (SOSP)}, 2023.
+
+\bibitem{leroy2009compcert}
+Xavier Leroy.
+\newblock Formal verification of a realistic compiler.
+\newblock {\em Communications of the ACM}, 52(7):107--115, 2009.
+
+\bibitem{necula1997pcc}
+George~C. Necula.
+\newblock Proof-carrying code.
+\newblock In {\em Proceedings of the 24th ACM SIGPLAN-SIGACT Symposium on
+  Principles of Programming Languages (POPL)}, pages 106--119, 1997.
+
+\bibitem{nvidia_ptx_isa}
+NVIDIA Corporation.
+\newblock {\em Parallel Thread Execution {ISA} Version 8.5}, 2024.
+\newblock Section on Three-Input Logic Instruction \texttt{lop3.b32}.
+
+\bibitem{oliaro2026fastkernels}
+Gabriele Oliaro, Jaeseong Lee, Yichao Fu, Zhaoyuan Su, Owen Lu, Sreeram Vennam,
+  May Jiang, Junli Wang, Hao Zhang, Zhihao Jia, and Samyam Rajbhandari.
+\newblock {FastKernels}: Benchmarking {GPU} kernel generation in production.
+\newblock {\em arXiv preprint arXiv:2605.23215}, 2026.
+
+\bibitem{petersen2022difflogic}
+Felix Petersen, Christian Borgelt, Hilde Kuehne, and Oliver Deussen.
+\newblock Deep differentiable logic gate networks.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2022.
+
+\bibitem{tensorlean2026}
+Wei Qiang, Ganxiang Yang, Yi~Rong, and Ronghui Gu.
+\newblock {TensorLean}: Formal verification of production {GPU} kernels.
+\newblock {\em arXiv preprint arXiv:2612.05654}, 2026.
+
+\bibitem{tang2024quest}
+Jiaming Tang, Yilong Zhao, Kan Zhu, Guangxuan Xiao, Baris Kasikci, and Song
+  Han.
+\newblock {Quest}: Query-aware sparsity for efficient long-context {LLM}
+  inference.
+\newblock In {\em Proceedings of the 41st International Conference on Machine
+  Learning (ICML)}, 2024.
+
+\bibitem{tenorio2026haro}
+Marco~P. Tenorio-Esparza.
+\newblock Haro engine: High-density multi-million-token serving across five
+  silicon tiers with deferred-commit {SealKV}, native {Splat-KV}, and tiered
+  {KV} paging.
+\newblock MuTheta Lab Preprint, \url{https://github.com/MuThetaLabs/papers},
+  December 2026.
+
+\bibitem{tenorio2026mih1tqt}
+Marco~P. Tenorio-Esparza.
+\newblock {MIH1} and {TQT}: Zero-{LUT} trellis quantization with mechanized
+  {Lean~4} verification across {35B} to {1.1T} {MoE} models.
+\newblock Zenodo, \url{https://doi.org/10.5281/zenodo.25071077}, December 2026.
+
+\bibitem{tenorio2026moe2dense}
+Marco~P. Tenorio-Esparza.
+\newblock {MoE-to-Dense} and its opposite: Zero-materialization quantized
+  {MMA}, {MVCC} cross-stream page coalescing, activation-shipping crossover
+  bounds, and billion-token working memory.
+\newblock MuTheta Lab Preprint, \url{https://github.com/MuThetaLabs/papers},
+  December 2026.
+
+\bibitem{tenorio2026splatkv}
+Marco~P. Tenorio-Esparza.
+\newblock {Splat-KV}: What works and fails in training-free long-context {KV}
+  compression -- {8K} {RULER}, matched causal controls, {Lean~4} covariance
+  bounds, and two-tier page routing.
+\newblock Zenodo, \url{https://doi.org/10.5281/zenodo.25171220}, December 2026.
+
+\bibitem{willard2023outlines}
+Brandon~T. Willard and R{\'e}mi Louf.
+\newblock Efficient guided generation for large language models.
+\newblock {\em arXiv preprint arXiv:2307.09702}, 2023.
+
+\bibitem{sealkv2026}
+Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih
+  Bal{\i}n.
+\newblock {SealKV}: Accurate low-bit {KV} compression for faster {LLM}
+  inference.
+\newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
+
+\end{thebibliography}

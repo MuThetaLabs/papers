@@ -73,8 +73,8 @@ Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
 
 \bibitem{sealkv2026}
 Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed~Fatih Balin.
-\newblock {SealKV}: Online trellis-coded {KV}-cache compression with open-block
-  sealing.
+\newblock {SealKV}: Accurate low-bit {KV} compression for faster {LLM}
+  inference.
 \newblock {\em arXiv preprint arXiv:2612.02036}, 2026.
 
 \end{thebibliography}

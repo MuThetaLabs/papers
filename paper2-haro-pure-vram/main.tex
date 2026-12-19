@@ -12,7 +12,7 @@
 \newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
 \usepackage[hidelinks]{hyperref}
 
-\title{Haro Engine: 3.00M-Context Pure-VRAM Consumer Serving with Deferred-Commit SealKV, LSA-32 $\pm 1$ Halos, and Tiered KV Paging}
+\title{Haro Engine: High-Density Multi-Million-Token Serving Across Five Silicon Tiers with Deferred-Commit SealKV, Native Splat-KV, and Tiered KV Paging}
 \author{Marco P. Tenorio-Esparza\\
 MuTheta Lab\\
 \texttt{mtenorio@mutheta.dev}\\
@@ -23,11 +23,12 @@ MuTheta Lab\\
 \maketitle
 
 \begin{abstract}
-Serving million-token contexts, concurrent coding agents, reusable retrieval prefixes, and native multimodal vision on a single consumer GPU or unified-memory desktop is widely assumed to require datacenter clusters.
-We present Haro Engine, a CUDA and Apple Metal inference engine combining four co-designed mechanisms: deferred-commit block-sealed trellis KV compression that prevents speculative rollback corruption; a warp-level register-only neighbor-page halo that eliminates paged-attention boundary misses at zero extra KV VRAM; analytical FP64 rotary embeddings with automatic context scaling; and asynchronous Tiered KV Paging with Ping-Pong Prefetch, millisecond Copy-on-Write prefix branching, and microsecond adapter hot-swaps.
-Evaluated on a 35B sparse MoE across four consumer tiers under strict power and zero-swap envelopes, a single 250~W RTX~3090 reaches a verified pure-VRAM limit of 3.00M tokens (3/3 boundary needles, 346~tok/s decode), sustains up to 825~tok/s concurrent decode across 32 sessions, and accelerates 256K Tiered KV Paging by $180\times$.
-An 80~W 16~GB laptop GPU locks 1.25M pure-VRAM-KV recall and beats DFlash2 live on both precision tiers, while a 16~GB Mac Mini M4 reaches 512K pure-Metal context at strictly zero OS swap-outs.
-We also document exact hardware OOM boundaries and multi-tool agent failure modes.
+Serving multi-million-token contexts, high-concurrency coding agents, and native multimodal vision on single consumer GPUs or unified-memory desktops is widely assumed to require datacenter clusters.
+We present Haro Engine, a CUDA and Apple Metal inference runtime unifying deferred-commit Dao AI Lab SealKV trellis KV compression, warp-level neighbor-page halos, native GPU Splat-KV two-tier page routing with two-level bounding-sphere Splat-Trees, PCIe DMA page routing, zero-LUT arithmetic expert kernels, and live Yamazumi Takt-Time profiling.
+Evaluated on Qwen4-35B-A3B across five silicon tiers under continuous power-cap and zero-swap envelopes, Haro sustains 181 zero-bleed pure-VRAM sessions on a power-capped RTX~3090 and decodes live 4M-token contexts at 147.9~tok/s.
+On an 80~W laptop GPU, Haro achieves 1,234~tok/s wide edit decode (15.4~tok/s/W) and live 4M-token contexts with zero WDDM paging, while a unified-memory Apple~M4 serves 1.5M live tokens at strictly zero OS swap-outs.
+On an RTX~PRO~6000 Blackwell GPU, Haro reaches 5,723~tok/s peak edit decode, scales synthetic attention-only Splat-Tree scanning to 160M tokens near 13.5~ms, and reaches 97.1\% RULER (64K/128K subset), 70.2\% full MMMU, and 88.2\% MATH-500 (BF16 reference pending).
+We also document exact hardware OOM walls and compressed-KV retrieval boundaries.
 \end{abstract}
 
 % ==============================================================================
@@ -35,208 +36,249 @@ We also document exact hardware OOM boundaries and multi-tool agent failure mode
 \label{sec:intro}
 % ==============================================================================
 
-Modern coding agents, repository-wide analyzers, and local GraphRAG pipelines demand long contexts (256K--3.00M tokens), rapid switching across concurrent user sessions, and native multimodal image inspection.
-On consumer hardware (12--24~GB GPUs and 16~GB unified-memory Apple Silicon), naive KV caches exhaust VRAM well before 256K tokens, OS virtual-memory thrashing stalls Apple Silicon unified memory (667,160 swap-outs on stock \texttt{q8\_0}), and standard paged sparse attention silently drops factual needles whenever a key string straddles a 64-token page boundary.
+Modern coding agents, repository-wide refactoring tools, and local retrieval pipelines demand long contexts (256K--10M+ tokens), dozens of concurrent user sessions, and native multimodal image inspection.
+On single consumer GPUs (12--24~GB VRAM) and 16~GB unified-memory Apple Silicon, naive FP16 KV caches exhaust memory well before 256K tokens, OS virtual-memory thrashing stalls Apple Silicon unified memory (667,160 swap-outs on stock \texttt{q8\_0}), and standard paged sparse attention silently drops factual needles whenever a key string straddles a 64-token page boundary.
 
-Haro Engine addresses these bottlenecks across CUDA (\texttt{sm\_75}--\texttt{sm\_89}) and Apple Metal (\texttt{M4}) while enforcing strict physical safety envelopes: continuous 1-Hz NVML power-cap monitoring (250.00~W on RTX~3090, 80.00~W on 16~GB Laptop RTX~4090, 125.00~W on 12~GB RTX~2060), zero Windows WDDM paging warnings, zero OS swap-outs on macOS, and full SOTA output budgets ($\texttt{max\_tokens}=131{,}072$).
-Our primary systems contributions are:
+Haro Engine addresses these bottlenecks across CUDA (\texttt{sm\_75}, \texttt{sm\_86}, \texttt{sm\_89}, \texttt{sm\_120}) and Apple Metal (\texttt{M4}), composing directly with our companion zero-LUT \texttt{MIH1}/\texttt{TQT} codec~\cite{tenorio2026mih1tqt}, compact \texttt{Vortex-D / Eolo} parallel drafter~\cite{tenorio2026vortexd}, two-tier \texttt{Splat-KV} compression and page routing~\cite{tenorio2026splatkv}, circuit-aware VRAM pinning~\cite{tenorio2026gearboxes}, and sparse bidirectional adaptation~\cite{tenorio2026bicore}.
+Every measurement enforces strict physical safety envelopes: continuous 1-Hz NVML power caps (250.00~W on RTX~3090, 80.000~W on 16~GB Laptop RTX~4090, 125.00~W on 12~GB RTX~2060), zero Windows WDDM paging warnings, strictly zero OS swap-outs on macOS, and full SOTA output budgets ($\texttt{max\_tokens}=131{,}072$).
+Our primary systems contributions are (Figures~\ref{fig:five_silicon} and~\ref{fig:context_vram}):
 \begin{enumerate}
- \item \textbf{Deferred-Commit Trellis KV and Register Neighbor Halo:} Delaying block sealing until speculative commit guarantees zero rollback corruption, while a warp-level register-only $\pm 1$ neighbor-page halo restores boundary-straddling needle retrieval up to 3.00M pure-VRAM tokens at zero extra KV VRAM.
- \item \textbf{Analytical Rotary Embeddings and Automatic Scaling:} On-the-fly FP64 rotary computation eliminates multi-hundred-megabyte RoPE tables while automatically matching YaRN scaling factors across 256K--3.00M depths.
- \item \textbf{Tiered KV Paging and Copy-on-Write Prefixes:} Asynchronous host-RAM and \texttt{F\_NOCACHE} NVMe paging with Ping-Pong Prefetch achieves two-order-of-magnitude warm TTFT reuse alongside millisecond shared-prefix branching and zero cross-session bleed (Section~\ref{sec:eval}).
- \item \textbf{Unified Multimodal and Dynamic-Adapter Coexistence:} GraphRAG prefixes, microsecond LoRA and router-bias hot-swaps, live speculative verification, and GPU-resident Native Vision (BF16) operate concurrently with zero CUDA-graph recaptures or server restarts.
+ \item \textbf{Deferred-Commit Dao AI Lab \texttt{SealKV} and Register Neighbor Halos:} Delaying Dao AI Lab \texttt{SealKV} (\texttt{arXiv:2612.02036})~\cite{sealkv2026} block sealing until speculative commit guarantees zero rollback corruption, while a warp-level register-only $\pm 1$ neighbor-page halo keeps adversarial boundary-straddling reads inside the selected pages up to 3.00M pure-VRAM tokens at zero extra KV VRAM.
+ \item \textbf{Two-Tier \texttt{Splat-KV} and PCIe Gen4 \texttt{Splat-Page-Router} DMA:} Pairing clustered 4-bit VRAM page summaries (zero diagonal MGF variance bytes, aligned with live Paper~5~v2~\cite{tenorio2026splatkv}) with async PCIe Gen4 DMA over exact host \texttt{Q4} pages runs live 4.00M-token contexts at 147.9~tok/s and 8.00M-token contexts (KV pages in host RAM) at 119.9~tok/s on a single 250~W RTX~3090 (plus 76.0\% 8K RULER and 100\% across all 8 NIAH tasks via an 88.5~KiB lexical index), while standalone DMA scales to 10.00M tokens at $4{,}883\times$ PCIe byte reduction.
+ \item \textbf{Five-Tier Silicon Convergence and Bit-Exact Cold Prefill:} Across five CUDA and Metal tiers, Haro combines wide Suffix-AIMD verification ($T=1024$ with self-match guard), zero-VRAM in-place trunk overlays, lock-free microsecond adapter hooks, Native Vision (BF16), and bit-exact 4-head warp-shared K/V cold prefill ($1.20\times$--$1.246\times$ across 64K--4M contexts).
+ \item \textbf{Tiered KV Paging, Copy-on-Write Prefixes, and Honest Boundaries:} Asynchronous host-RAM and \texttt{F\_NOCACHE} NVMe paging with Ping-Pong Prefetch accelerates warm 256K TTFT by $179\times$ alongside millisecond shared-prefix branching, while explicit negative ablations map every hardware OOM wall and lossy prefill retrieval limit.
 \end{enumerate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_haro_five_silicon_frontier.pdf}
+\caption{Five-tier silicon decode frontier on \texttt{Qwen4-35B-A3B} ($\texttt{max\_tokens}=131{,}072$): novel coding vs.\ wide refactor/peak throughput across 125~W RTX~2060, zero-swap 16~GB Apple~M4, 80~W Laptop RTX~4090 (1,234~tok/s = 15.43~tok/s/W), 250~W RTX~3090 (1,241~tok/s), and RTX~PRO~6000 Blackwell 96~GB (571.0~tok/s repeat-stable speculative novel decode, exact against plain greedy decoding on 12 of 12 probes of 512 tokens; 5,723~tok/s Peak-250).}
+\label{fig:five_silicon}
+\end{figure}
 
 % ==============================================================================
 \section{System Architecture}
 \label{sec:arch}
 % ==============================================================================
 
-\subsection{Zero-VRAM-Overhead \texttt{LSA-32 $\pm 1$} Neighbor-Page Halo}
+\subsection{Zero-VRAM-Overhead \texttt{LSA-32 $\pm 1$} Neighbor-Page Halo and Deferred-Commit \texttt{SealKV}}
 Paged sparse attention evaluates page-level summaries over 64-token blocks.
 When an anchor keyword lands at $\texttt{pos} \bmod 64 \in \{48, 50, 52\}$, the target identifier frequently crosses onto page $p+1$.
 Haro introduces \texttt{lsa\_apply\_halo\_pm1\_warp}, a warp-0 register-only post-filter applied inside all four LSA selectors (\texttt{legacy}, \texttt{splitp}, \texttt{prefill\_tc}, \texttt{b1\_prefilter}).
-Using a 5-stage 32-lane warp bitonic sort and single-instruction \texttt{\_\_ballot\_sync} deduplication, warp~0 retains the top core anchors while injecting $(p-1, p+1)$ neighbor pages strictly inside the existing $k_{\text{keep}}$ slot budget.
+Using a 5-stage 32-lane warp bitonic sort and single-instruction \texttt{\_\_ballot\_sync} deduplication, warp~0 retains top core anchors while injecting $(p-1, p+1)$ neighbor pages strictly inside the existing $k_{\text{keep}}$ slot budget.
 Measured silicon overhead on RTX~3090 is $+7.27\,\mu\text{s}$ ($+2.42\%$ of $300\,\mu\text{s}$ QSA attention latency) with 0~B extra KV VRAM and 0 extra attention cells.
 
-\subsection{Deferred-Commit \texttt{SealKV B=64}, Analytical RoPE, and Tiered KV Paging}
-Pairing 7.97~GiB native 2.125-bit \texttt{MIH1 Base} weights with \texttt{TQT-KV4} (3,040~B/tok) reduces a 256K KV cache to $\sim 102\text{ MiB}$.
-Deferring block sealing until draft tokens commit eliminates rollback contamination (0-byte diff across 54 poisoned steps on M4 and $T=8\text{--}512$ on CUDA).
-On macOS unified memory, disabling implicit RAM checkpoint hoarding (\texttt{--cache-ram 0 --ctx-checkpoints 0}) and using \texttt{q4\_0} draft KV prevents macOS from breaching its 11.84~GiB wired Metal limit, dropping OS swap-outs from 667,160 to strictly 0 across all promoted evaluations.
-For multi-session workloads exceeding VRAM, Haro parks complete session slabs into pinned host RAM (CUDA) or \texttt{F\_NOCACHE + APPLE\_LZ4} NVMe (Metal) and branches immutable shared prefixes (e.g., 26K GraphRAG packs) via Copy-on-Write in 0.074--4.68~ms.
+Pairing 7.97~GiB native 2.125-bit \texttt{MIH1 Base} weights~\cite{tenorio2026mih1tqt} with \texttt{TQT-KV4} (3,040~B/tok) holds a 256K resident KV cache in 760~MiB (796.9~MB), while deferring Dao AI Lab \texttt{SealKV} block sealing~\cite{sealkv2026} (\texttt{arXiv:2612.02036}) until speculative draft tokens commit eliminates rollback contamination (0-byte diff across 54 poisoned steps on M4 and $T=8\text{--}512$ on CUDA).
+Analytical FP64 rotary embeddings with automatic YaRN scaling (\texttt{--yarn auto}) remove multi-hundred-megabyte RoPE tables across 256K--10M depths.
+
+\subsection{Two-Tier \texttt{Splat-KV}, PCIe Gen4 \texttt{Splat-Page-Router} DMA, and Bit-Exact Cold Prefill}
+To scale beyond block-sealed per-token pure-VRAM limits (3.00M on 24~GB), Haro integrates native C++/CUDA \texttt{Splat-KV} (\texttt{--splat-kv off|auto|on}) and two-tier \texttt{Splat-Page-Router}~\cite{tenorio2026splatkv}.
+An exact FP16 \texttt{hot\_sink} (64~tokens) and rollback-safe circular \texttt{hot\_ring} (9,216~tokens) buffer recent context, while cold chunks are summarized via 2-means cosine clustering, query-blind novelty--norm salience, and packed 4-bit KV with zero diagonal variance bytes (following the matched causal ablation in~\cite{tenorio2026splatkv}, which showed diagonal MGF variance adds $+16\%$--$19\%$ KV VRAM without quality gain).
+
+When lossless multi-million-token verbatim recall is required, Haro deploys a two-tier \texttt{Splat-Page-Router} over exact Host-RAM \texttt{Q4} / \texttt{TQT-KV4} pages (18,432~B/page/head).
+Each 64-token page is indexed in VRAM by a compact centroid summary ($1.595\%$--$2.34\%$ of host KV size); on each decode step, GPU page routing (optionally paired with an 88.5~KiB lexical index reaching 76.0\% 8K RULER and 100\% across all 8 NIAH tasks~\cite{tenorio2026splatkv}) selects Top-$K$ pages and fetches only those exact slabs via asynchronous \texttt{cudaMemcpyAsync} over PCIe Gen4 x16 (23.1--24.1~GB/s sustained).
+
+For multi-million-token prompt ingestion, Haro introduces a bit-exact \texttt{v4} 4-head warp-shared K/V cold prefill kernel that amortizes shared-memory K/V loads across four query heads simultaneously, delivering $1.20\times$--$1.246\times$ wall-time speedups across 64K--4M contexts with zero numerical drift.
+An experimental zero-LUT 5-trit/byte arithmetic unpacker (\texttt{1.729~bpw}, 0 register spills across 25 compiled kernels, $-1.484\text{ GiB}$ offline expert footprint) is also implemented in the engine but quarantined off by default for live serving due to online PTQ SQNR loss without ternary QAT.
+
+\subsection{Wide Suffix-AIMD Verification, Zero-VRAM Trunk Overlays, and Zero-Swap Apple Metal}
+Haro separates speculative drafting into compact neural tree diffusion (\texttt{Vortex-D v0.6/v2.1}, 193.7~MiB, 0~B extra shared 248K \texttt{lm\_head}, 0\% OOV~\cite{tenorio2026vortexd}) and a zero-VRAM Context Copy Pointer with Suffix-AIMD adaptive verification up to $T=1024$ (CUDA) and $T=256$ (Metal).
+On Ada and Ampere GPUs, a self-match probe guard (\texttt{HARO\_SUFFIX\_SELF\_MATCH\_MAX\_T=0}) suppresses wide verify windows whenever a match falls inside newly generated text rather than the user prompt, eliminating novel-generation wide-probe overhead (0.00~ms) while preserving 100\% wide acceptance on code edits.
+An opt-in zero-VRAM in-place loader (\texttt{--trunk-overlay}) swaps all 310 non-MoE dense trunk tensors with $0.000\text{e}+00$ BF16 permutation error and $+0\text{ B}$ extra device memory, keeping all MoE experts, routers, and Native Vision (BF16) towers untouched.
+On 16~GB Apple Silicon, disabling implicit RAM checkpoint hoarding (\texttt{--cache-ram 0 --ctx-checkpoints 0}) and offloading only the 193~MiB drafter to M4's 10-core SME2 CPU at $C \ge 8$ reclaims 1,432~MiB of wired Metal working set while holding OS swap-outs strictly at 0 (down from 667,160).
 
 % ==============================================================================
-\section{Empirical Results Across Four Consumer Silicon Tiers}
+\section{Empirical Evaluation Across Five Silicon Tiers}
 \label{sec:eval}
 % ==============================================================================
 
-\subsection{Pure-VRAM Long-Context and Adversarial Boundary Needles}
+\subsection{Five-Tier Silicon Frontier and Blackwell \texttt{sm\_120} Server Parity}
+Table~\ref{tab:five_silicon} and Figure~\ref{fig:five_silicon} summarize verified end-to-end throughput, context capacity, concurrency, public benchmarks, and Native Vision (BF16) across all five hardware tiers under enforced power and swap envelopes.
 
-Table~\ref{tab:pure_vram_ctx} reports pure-VRAM single-session needle retrieval across all four consumer tiers.
-On 250.00~W RTX~3090 (21,990 continuous 1-Hz NVML samples across long-context sweeps, 0 breaches, 0 Xids, max $71^\circ\text{C}$), every needle was placed adversarially at $\texttt{pos}\bmod 64 \in \{48, 50, 52\}$; \texttt{HARO\_LSA\_HALO=1} passed 3/3 verbatim at 256K, 512K, 1.5M, 1.75M, 2.00M, 2.25M, 2.50M, 2.75M, and 3.00M (3,000,022 tokens, $12\times$ YaRN, $2{,}649.5\text{ pf} / 307.80\text{ dec}$ with \texttt{DFlash2}, $2{,}640.9\text{ pf} / 345.74\text{ dec}$ with live \texttt{Vortex-D v0.6}, 538~MiB free) following a linear $+880\text{ MiB}/250\text{K}$ KV law ($\sim 3.52\text{ MiB/1K tok}$) before hitting clean physical \texttt{VRAM\_OOM} at 3.25M ($13\times$ YaRN, 0 Xids).
-On 80.00~W 16~GB Laptop RTX~4090 (0 latches, 0 WDDM warnings), \texttt{--yarn auto} locked 9/9 (100\%) verbatim needles across 256K, 512K, and 989K (1M), with a 256~MiB host-R floor unlocking $121\times 8192$ layer-major super-chunks ($918.0\text{ tok/s}$ at 989K).
-Honest ceiling notes: on 16~GB Ada, strict 40/40L pure-VRAM single-session ($0\text{ B}$ \texttt{base\_host}) locks at 512K (3/3 needles, 1,233.9~pf / 117.7~dec; 256K uses \texttt{q4\_0 --kv-grow} for 3/3 exact).
-With 100\% KV in VRAM and adaptive Base-layer host mapping (0 WDDM), 16~GB Ada locks a 1.25M (1,250,000-token) 3/3 (100\%) verbatim recall record ($5\times$ YaRN, 3.61~GiB KV in VRAM, 33/40L Base VRAM + 7/40L mapped host, $919.0\text{ pf} / 70.3\text{ dec}$ with 1,141~MiB free, and confirmed $880.3\text{ pf} / 66.20\text{ dec}$ at $\le 83^\circ\text{C}$ under unified demo load; honestly noting $5\times$ YaRN over-scaling sensitivity at 1.15M where prefixes recovered with 0/3 suffixes).
-Additionally, 128-expert circuit VRAM pinning on \texttt{Mih-4.1 Daily} at strictly 0.0~MiB overhead (20/20 Suite~A bit-exact across 18,921 tokens) lifts overall VRAM expert hit rate $+52.9\%$ relative ($14.72\% \to 22.50\%$), circuit hit to 100.00\% ($16 \to 128/128$), and cuts Suite~A wall $-3.58\%$ ($549.92 \to 530.24\text{ s}$).
-On 16~GB Mac Mini M4, \texttt{UD-IQ2\_XXS} pure-Metal (\texttt{-ngl 99 --fit off}) previously hit Metal OOM at 512K (12.51~GiB $> 11.840$~GiB, locking 384K pure-Metal and stretching to 768K via \texttt{--fit 512} CPU spill).
-Binding Native \texttt{MIH1 v1} Base directly via zero-copy \texttt{mmap} (7.969~GiB experts, 9.628~GiB total Metal $= -1.433\text{ GiB}$ vs.\ \texttt{UD-IQ2\_XXS}; parity $1.31\times 10^{-7}\text{--}1.48\times 10^{-7}$ \texttt{rel\_l2}, 0 NaN; $16\text{ KiB}$ \texttt{bfloat}-safe \texttt{mul\_mm\_id} $1.10\times\text{--}1.25\times$ faster than \texttt{IQ2\_XXS} at $T=32\text{--}128$) and eliminating two upstream Metal scratch over-reservations (skipping the unused 1,024~MiB full-context F16 KV scratch inside sparse QSA FlashAttention and bounding \texttt{kpool} reservation via \texttt{HARO\_KPOOL\_RESERVE\_CAP=256}, $-244\text{ MiB}$) slashed the 512K Metal compute buffer by $-89.9\%$ ($1{,}312.18 \to 132.89\text{ MiB}$).
-Total 512K (\texttt{tqt\_kv4}) Metal commitment dropped to 11,936~MiB inside the 12,124~MiB wired limit (0 CPU target layers, 119~MiB headroom), unlocking a pure-Metal verified physical limit at 512K (524,288 ctx, 501,644 live tokens): 3/3 verbatim exact needles, 127.92--129.85~tok/s prefill ($4.0\times$ faster than \texttt{--fit} spill), 18.59--19.31~tok/s decode, 3,010~MiB peak phys, 0 OOM, and strictly 0 OS swap-outs (exact physical wall mapped at 576K \texttt{tqt\_kv4} / 512K \texttt{tqt\_kv5}).
-Finally, on our 12~GB Turing tier (RTX~2060 12~GB @ 125.00~W exact, $\le 11.8\text{ GiB}$, 0 swap), resizing single-CTA LSA-PCA to $k=40$ (61,216~B $\le 65{,}536\text{ B}$ Turing opt-in SMEM limit) eliminated all 10/10 CPU fallbacks (5.6--7.2~ms/layer, 0 CPU fallback) and verified 3/3 boundary-straddling needles at 250,043 tokens (654.4~tok/s prefill, 62.6~tok/s follow-up decode, 11,310~MiB peak, 0 swap; 256K verified safe max after a KVM host crash interrupted 512K prefill inside 11,346~MiB).
+On an NVIDIA RTX~PRO~6000 Blackwell Server Edition (96~GB GDDR7, \texttt{sm\_120}, 1,792~GB/s, native \texttt{sm\_120} cubins, 100\% VRAM-resident, zero PCIe offload), Haro pairs live \texttt{Vortex-D} (0.95~ms draft) with fused hidden-projection kernels that cut \texttt{hc0}/\texttt{hc1} latency from $1.71 \to 1.46\text{ ms}$ and profiled $T=8$ verify from $7.21 \to 7.00\text{ ms}$ (6.32--6.35~ms wall verify; 192/192 bitwise kernel parity). In the repeat-stable deterministic mode, speculative decoding matches plain greedy decoding token for token on 12 of 12 probes of 512 tokens for both Base and Daily (text-only).
+On \texttt{MIH1 Base}, repeat-stable speculative novel decode reaches 571.0~tok/s against 239.7~tok/s for plain greedy decoding, while $T_{\max}=1024$ copy-paste refactor reaches 1,495--1,502~tok/s sustained and 3,960~tok/s 250~ms peak (17.7~GiB VRAM).
+On \texttt{Mih-4.1 Daily}, repeat-stable speculative novel decode reaches 453.0~tok/s (plain greedy: 200.2~tok/s), and wide refactor hits 1,434.3~tok/s sustained / 3,882.4~tok/s peak (26.3~GiB).
+Multi-serve scales cleanly with zero cross-session bleed up to $C=256$ queued across 48 resident slots (256/256 exact, 496.9~agg tok/s, 25.0~GiB), peaking at 565.8~agg tok/s at $C=192$ (563.4 at $C=128$, 551.2 at $C=64$, and 808.6~agg at $C=64$ in high-batch mode).
+Pure-VRAM server context allocation reaches an 8.39M-token ceiling (76.4~GiB VRAM, clean OOM at 12.58M; 11,242.7~tok/s prefill on a live 32K prompt), while the standalone \texttt{sm\_120} \texttt{Splat-KV} attention kernel (9 kernels, 0 register spills, synthetic attention-only benchmark with random keys and planted needles) scales linearly across 16M--96.00M tokens in 86.95~GiB ($0.906\text{ GiB/1M}$, 261.05~ms across 10 QSA layers, 1.000 Top-$K$ recall, 0 OOM).
+On the earlier fused build, Native Vision (BF16) ran at 536.6--758.3~tok/s with a 93.1~ms Turn-2 cache hit, 0 OOM, and strictly 0 steady-state CUDA-graph recaptures (27.9~GiB peak); vision has not yet been re-run on the repeat-stable deterministic build.
 
 \begin{table}[t]
 \centering
-\caption{Pure-VRAM / zero-swap single-session long-context needle verification on Qwen4-35B-A3B ($\texttt{max\_tokens}=131{,}072$). RTX~3090 needles are adversarially boundary-straddling ($\texttt{pos}\bmod 64 \in \{48, 50, 52\}$). On 16~GB Ada, 512K is the strict 40/40L pure-VRAM limit; 989K and 1.25M keep 100\% KV in VRAM with mapped Base layers (0 WDDM; 1.15M shows $5\times$ YaRN over-scaling sensitivity at 0/3 suffixes).}
-\label{tab:pure_vram_ctx}
+\caption{Five-tier silicon frontier on \texttt{Qwen4-35B-A3B} ($\texttt{max\_tokens}=131{,}072$, live \texttt{Vortex-D} / \texttt{DFlash2} only; *matching BF16 reference pending). Every NVIDIA tier ran under continuous 1-Hz NVML enforcement; Apple~M4 ran at strictly 0 OS swap-outs.}
+\label{tab:five_silicon}
 \small
 \begin{fittable}
-\begin{tabular}{@{}llrrrrrr@{}}
+\begin{tabular}{@{}lllllll@{}}
 \toprule
-Hardware (Power / Swap Cap) & Depth (YaRN) & KV Mode & Needles & Prefill (\texttt{t/s}) & Decode (\texttt{t/s}) & Free VRAM / RSS & OOM/WDDM \\
+Hardware Tier (Enforced Cap) & Novel Coding & Wide Refactor / Peak & Max Pure-Device Ctx & Multi-Serve Ceiling & Public Benchmarks & Vision (BF16) \\
 \midrule
-RTX 3090 250.00~W & 256K ($1\times$) & \texttt{tqt\_kv4} & 3/3 & 3,224.5 & 312.0 & 7,188 MiB free & 0 / --- \\
-RTX 3090 250.00~W & 512K ($2\times$) & \texttt{tqt\_kv4} & 3/3 & 3,095.7 & 323.0 & 6,324 MiB free & 0 / --- \\
-RTX 3090 250.00~W & 1.50M ($6\times$) & \texttt{tqt\_kv4} & 3/3 & 2,987.3 & 337.0 & 3,366 MiB free & 0 / --- \\
-RTX 3090 250.00~W & 1.75M ($7\times$) & \texttt{tqt\_kv4} & 3/3 & 2,968.9 & 307.8 & 2,544 MiB free & 0 / --- \\
-\textbf{RTX 3090 250.00~W} & \textbf{3.00M ($12\times$, lim)} & \textbf{\texttt{tqt\_kv4}} & \textbf{3/3} & \textbf{2,640.9} & \textbf{345.7 (v0.6)} & \textbf{538 MiB free} & \textbf{0 (3.25M OOM)} \\
-\midrule
-Laptop 4090 80.00~W & 256K ($1\times$) & \texttt{q4\_0} & 3/3 & 1,639.3 & 109.4 & 1,385 MiB free & 0 / 0 \\
-Laptop 4090 80.00~W & 512K ($2\times$) & \texttt{tqt\_kv4} & 3/3 & 1,233.9 & 117.7 & 1,451 MiB free & 0 / 0 \\
-Laptop 4090 80.00~W & 989K 1M ($4\times$) & \texttt{tqt\_kv4} & 3/3 & 918.0 & 88.6 & 699 MiB (36/40L) & 0 / 0 \\
-\textbf{Laptop 4090 80.00~W} & \textbf{1.25M ($5\times$, rec)} & \textbf{\texttt{tqt\_kv4}} & \textbf{3/3} & \textbf{919.0 / 880.3} & \textbf{70.3 / 66.2} & \textbf{1,141 / 460 MiB ($\le 83^\circ\text{C}$)} & \textbf{0 / 0} \\
-\midrule
-\textbf{16~GB Mac Mini M4} & \textbf{512K (Native \texttt{MIH1})} & \textbf{\texttt{tqt\_kv4}} & \textbf{3/3} & \textbf{127.9} & \textbf{19.3} & \textbf{3,010 MiB (0 CPU L)} & \textbf{0 (576K OOM)} \\
-16~GB Mac Mini M4 & 768K (\texttt{--fit 512}) & \texttt{tqt\_kv4} & --- & 23.9 & 6.5 & 10.45 GiB RSS & 0 / 0 swap \\
-\textbf{RTX 2060 12~GB 125.00~W} & \textbf{250K (GPU LSA $k=40$)} & \textbf{\texttt{tqt\_kv4}} & \textbf{3/3} & \textbf{654.4} & \textbf{62.6} & \textbf{11,310 MiB (0 CPU fb)} & \textbf{0 / 0 swap} \\
+\textbf{RTX PRO 6000 Blackwell} (96~GB, \texttt{sm\_120}) & \textbf{571.0} Base; \textbf{453.0} Daily (exact) & \textbf{1,258 sust / 5,723 pk} (1,504 sust @ 3,945 pk; 3,882 D) & \textbf{8.39M Eng.\ / 160M Synth.\ Tree (13.5~ms)} & \textbf{$C=256$} 0 bl.\ (566 @$192$; 809 @$64$) & \textbf{97.1\% RULER / 88.2\% M500*} & 537--758 t/s (fused build), 0 rec. \\
+\textbf{RTX 3090 24~GB} (250.00~W, $\le 71^\circ\text{C}$) & 369.5 Base / 236.0 Daily & \textbf{1,241} Base / 1,008 Daily & \textbf{4.00M Tree (147.9 t/s) / 3.00M VRAM} & \textbf{$C=181$} 0 bl.\ ($C=80\text{--}96$ 644 agg) & \textbf{70.2\% MMMU / 872 OCR-v1*} & 303--380 t/s, 0 rec. \\
+\textbf{Laptop RTX 4090 16~GB} (80.000~W, 0 WDDM) & 244.8 Base / 226.1 Daily & \textbf{1,234.0} (\textbf{15.43 t/s/W}, 0 rw) & \textbf{4.00M Live (27.5 t/s)} & $C=16$ 40/40L ($1\text{M}\times 6$, 0 bl.) & --- & 160.8~ms T2 hit, 1.72~G free \\
+\textbf{Mac Mini M4 16~GB} (0 OS swap-outs) & 42.3 live Metal \texttt{VXDF} & 88.62 Base / 78.19 \texttt{RES2} & \textbf{1.50M Live (535M KV) / 3.0M} & \textbf{$C=12$} 108.2 sum / 49.6 agg (0 sw) & --- & 10.5$\times$--25$\times$ T2 reuse, 0 sw \\
+RTX 2060 12~GB (125.00~W, $\le 87^\circ\text{C}$) & 105.2 Base / 57.7 Vision & 107.3 (835/835 exact) & 250K GPU LSA $k=40$ (0 CPU fallbacks) & single-stream & --- & 2.09$\times$ T2 reuse, 9.6~$\mu$s LoRA \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\subsection{Multi-Concurrency Scaling (Per-Stream and Aggregate Throughput)}
-
-Table~\ref{tab:multiconc} reports multi-concurrency scaling with explicit per-stream and aggregate throughput, zero cross-slot bleed, and exact VRAM headroom.
-On 24~GB RTX~3090 (250.00~W exact, 43,033 cumulative 1-Hz NVML samples, 0 breaches, 0 prod Xids, max $71.0^\circ\text{C}$), eliminating $\sim 1{,}600$ serial per-slot QSA launches per window (524.59~agg at $C=40$, 643.11~sum at $C=24$, 372.60~agg at $8\times 64\text{K}$, and $3.19\times$ faster mixed-burst \texttt{short\_p95} TTFT; full kernel ablation in Table~\ref{tab:kernel_ablation_3090}) followed by single-pass wide \texttt{Q8\_0} HC (\texttt{HARO\_HC\_Q8\_WIDE=1}: $5.60 \to 2.80\text{ ms}$, $2.0\times$), single-pass wide \texttt{Q6\_K} LM head (\texttt{HARO\_SINGLE\_PASS\_HEAD\_W32=1}: $3.43 \to 2.25\text{ ms}$, $1.52\times$), and 1-wave batched QSA KV append/seal (\texttt{HARO\_BATCH\_KV\_APPEND\_SLOTS=1}: $2.20 \to 0.35\text{ ms}$) drives \texttt{MIH1 Base} to 567.21~agg / 685.35~sum at $C=40$ ($+51.6\%$, 17.13/slot, 2~MiB free; \texttt{VRAM\_OOM} at $C=48$).
-With \texttt{W48} fair lockstep eliminating 98.5\% of emit overhead ($11.03 \to 0.17\text{ ms/win}$, 99.6\% GPU math), throughput reaches 718.98~sum ($C=32$), 529.07~agg ($C=16$), 328.92~agg (Daily $C=12$), and 407.21~sum (Daily $C=8$) while confirming constant $655.1 \to 652.8\text{ rows/s}$ from $C=32 \to 40$ at 249.38~W / 250.00~W (1515--1560~MHz)---proving host overhead is eliminated and 250~W silicon wattage is the exact ceiling.
-Pairing live \texttt{Vortex-D v0.6} (\texttt{193.67~MiB}, 247.0~MiB total drafter VRAM $= \mathbf{-363.0\text{ MiB}}$ vs.\ 610~MiB \texttt{DFlash2 Q8\_0}) with our Two-Stage 40,960 Indexed Shortlist + 248K Shared Fallback (0~B extra \texttt{lm\_head}, 0.42\%--0.69\% fallback $\to$ 0\% OOV, 0.0 CUDA-graph diff) and widened fused single-stream \texttt{verify.cpp} kernels (\texttt{HARO\_FUSED\_N16=1}, $1.42\times\text{--}2.22\times$ 40-layer speedup at $0.000\text{e}+00$ parity) cuts draft latency to 1.16--1.19~ms/step, beats \texttt{DFlash2 K=8} live on BOTH tiers (354.79~mean / 402.77 edit / 393.16 math Base; 211.73--233.1~mean / 243.61 edit Daily), drives multi-serve to 824.71~conc\_sum ($C=32$, 25.77/slot, 32/32, 0 bleed) and 798.5~sum / 501.7~agg ($C=40$), scores 18/20 Coding, 15/15 (100\%) Math, 0\% repeat loops, 225.90~tok/s ($1.35\times$ faster wall) on 41-task RealBench (plus 6/6 bash-only diagnostic vs.\ unmodified 2/6 multi-tool), confirms SRPF \texttt{short\_p95 = 5,395.5~ms}, and passes 4/4 Native Vision (BF16) at 194.0--223.2~tok/s (0 recaptures).
-Shared-repo \texttt{HARO\_CROSS\_STREAM\_PLD=1} (0~B VRAM, 90.9\%--97.1\% accept, 0 bleed) adds $+2.8\%$ sum at $C=16$ (584.98) and $+6.0\%$ at $C=32$ (616.82).
-
-On 16~GB Laptop RTX~4090 (80.000~W exact, 39,411 combined 1-Hz NVML samples, 0 breaches, $\le 83^\circ\text{C}$ max under cool-start discipline, 0 WDDM), batched QSA staging (0.12~ms/win), batched LSA-32 (0.06~ms/win), wide \texttt{W32} kernels, \texttt{HARO\_FUSED\_N16=1} ($2.29\times$ 40-layer CG at $T=8$, $2.09\times$ at $T=16$, $0.000\text{e}+00$ parity), and FP16-Act $\times$ Exact-Int-Weight Tensor Core MMA ($+0\text{ B}$ VRAM, fused \texttt{gate+up}) lift live \texttt{Vortex-D v0.6} parity to $\cos=0.999999$ at 1.248~ms/draft (207.01~MiB, 0~B extra \texttt{lm\_head}, 0.0 graph==eager) with 1,067/1,067 GGUF parity (908.0~tok/s) and 512/512 bit-exact parity.
-Calibrated \texttt{Vortex-D v0.6} ($K=98{,}304$ shortlist with 0.00\% coding/math/tool OOV, smooth $\{1..8\}$ tree budgets, $\texttt{conf\_floor}=0.0$) beats \texttt{DFlash2 K=8} live on BOTH tiers---207.19 vs.\ 201.02~tok/s on \texttt{MIH1 Base} (Coding 234.73, Math 265.05, $\tau=3.54$ vs.\ 3.10, $+106.0\text{ MiB}$ free VRAM at 3,039~MiB) and 30.65 vs.\ 30.01~tok/s on \texttt{Mih-4.1 Daily} (Coding 34.93, $\tau=3.36$ vs.\ 3.15, $+136$ extra VRAM \texttt{RES2-LM} experts: 2,036 vs.\ 1,900, 1,322~MiB free)---serves live \texttt{--serve --draft-vxdf} SSE at 276.8~tok/s Turn~2 (269.39~T1), sets 80.000~W multi-serve records at Shared-Repo \texttt{PLD} $C=8$ 501.97~steady / 262.61~agg (55.18/slot, 8/8, $68^\circ\text{C}$), Novel $C=12$ 326.90~steady / 197.17~agg (25.89/slot, 12/12, $61^\circ\text{C}$), Novel $C=8$ 293.76~steady / 204.77~agg ($56^\circ\text{C}$), Shared-Repo $C=4$ 479.99~steady / 273.42~agg, long-context multi-agent $8\times 32\text{K}$ (8/8, 118.74~steady) and $4\times 96\text{K}$ (4/4, 111.58~steady), 1.25M Auto-YaRN 3/3 needles at 880.3~pf / 66.20~dec ($83^\circ\text{C}$, 460.4~MiB free), and 4/4 Native Vision (BF16) + 128/128 pinned experts (0 WDDM, $60^\circ\text{C}$).
-In queued mixed-burst contention ($4\times 4.6\text{K}$ long + $4\times 88\text{t}$ short), HTTP SRPF slashes \texttt{short\_p50} TTFT $2.73\times$ ($35{,}109.4 \to 12{,}876.5\text{ ms}$, $-63.3\%$) and \texttt{short\_p95} $2.68\times$ while lifting steady batch decode $+32.3\%$ ($160.0 \to 211.7\text{ tok/s}$); adaptive host mapping (0 WDDM) also locks $C=32$ (32/32, 45.06~agg) and $C=4\times 192\text{K}$ (530K live, 4/4 needles, 1,439~MiB free).
-
-On 16~GB Mac Mini M4 (strictly 0 OS swap-outs across all inference and evaluation gates), coalesced \texttt{4-blocks/SIMD} zero-LUT Metal kernels + hardware \texttt{simdgroup\_matrix} MMA at $T \ge 16$ (14/14 parity, 0 NaN) confirm a decisive cold-DRAM cache-hierarchy result: a 64~KiB codebook LUT beat ALU $1.52\times$ in a 32~MiB L2-hot 1-layer microbench yet \emph{regressed $-21\%$ to $-38\%$} under real 40-layer 7.97~GiB streaming---directly corroborating independent production kernel evaluations in \texttt{FastKernels}~\cite{oliaro2026fastkernels} showing isolated kernel speedups ($1.6\times\text{--}6.6\times$) routinely shrink or invert ($\le 1.25\times$) inside full-model serving.
-Keeping \texttt{HARO\_MIH1\_USE\_LUT=0} drives Native \texttt{MIH1} to 71.82~tok/s solo code edit, 71.35~tok/s sum $C=2$ CoW shared-code rewrite (0.074~ms fork), 62.44~tok/s sum heavy 5K-ctx $C=4$ novel, and $3.55\times\text{--}3.63\times$ SRPF \texttt{short\_p50} TTFT reduction ($153.6 \to 43.2\text{ s}$).
-Wiring live native Metal \texttt{--draft-vxdf} (\texttt{Vortex-D v0.6}, 204.41~MiB total $= -309.97\text{ MiB}$ RAM saved vs.\ 514.38~MiB \texttt{DFlash2}, 0~B extra \texttt{lm\_head}, 8/8 exact 248K argmax, 8.472~ms/step $= 944.2$ draft tok/s, zero-copy $K=40{,}960$ shortlist) directly into \texttt{haro-server} wins 4/5 domains on 5-domain mean (42.33 vs.\ 42.31~tok/s; 77.52 Base / 75.53 \texttt{RES2-512} edit), while Math-balanced activation-profiled \texttt{RES2-512} ($36.48\%$ top-606 coverage $= 5.86\times$) beats \texttt{UD-IQ2\_XXS} on 41-task RealBench (90.0\% Coding, 100.0\% Math, 0.0\% repeat loops, 100.0\% JSON, 34.2~tok/s $+14.4\%$ plus 5/6 bash-only diagnostic vs.\ official 4-tool 2/6; prior coding+agent calibration scored 85.0\% Coding, 50.0\% Agent, 0.0\% loops, 93.3\% Math at 33.8~tok/s), and dual-mode pure Metal locks both 512K (492,671 live tok, 3/3 exact, 129.85~pp / 18.59~dec, 11,936~MiB, 0 swaps) and 256K.
-Adding Zero-VRAM Context Copy Pointer + Anti-Loop \texttt{Engram-Draft} + widened $T=16$ linear spine on Apple Metal (1,000/1,000 bit-exact parity, $\texttt{max\_spine}=15$, 0.1191~$\mu$s/query, $+0\text{ B}$ Metal VRAM, 0 swaps) lifts \texttt{RES2-512} \texttt{code\_edit\_rag} $+33.5\%$ ($36.59 \to \mathbf{48.84\text{ tok/s}}$, $\texttt{mean\_tau}=3.081$, $\texttt{max\_acc}=15$, 76.2\% edit / 41.48\% agg Zero-FLOP share) and \texttt{res0} (\texttt{MIH1 Base}) $+53.9\%$ ($39.35 \to \mathbf{60.56\text{ tok/s}}$, $\texttt{avg\_tau}=7.68$, 88.3\% Zero-FLOP, $6.1\times$ lower draft latency), sustains $C=4$ (\texttt{RES2-512} + \texttt{CopyPtr+Engram} + \texttt{PLD-Pool}) at per=14.21 / agg=49.94 / sum=56.83~tok/s (0.78~ms fork, 8/8 needles, 0 bleed, 85.58\% Zero-FLOP, 10,866~MiB Metal), accelerates 4/4 Native Vision (BF16) on \texttt{RES2-256} to $24.93\times$ mean Turn-2 TTFT and 26.80~tok/s T2 decode ($+8.5\%$; \texttt{V03\_code} 36.31~tok/s), and preserves 256K (245,772 live tokens, 3/3 needles, 124.25~pp / 18.96~dec, 63.33\% Zero-FLOP, 11,657~MiB $+0\text{ B}$, 0 swaps).
+\subsection{80~W Laptop RTX~4090 Power Efficiency}
+Table~\ref{tab:laptop_megazord} details our 80.000~W 16~GB Laptop RTX~4090 convergence results (1,653 continuous 1-Hz NVML samples in the final sweep, 47,901 cumulative across all laptop evaluations, max $79^\circ\text{C}$, 0 power breaches, 0 thermal latches, 0 WDDM paging).
+Three targeted fixes drive the laptop results:
+(1) bounding normal prompt prefill grouped-MoE threshold at $T \le 128$ while retaining $T=1024$ exclusively on wide-verify passes, paired with a per-token \texttt{qsa\_decode\_attn} \texttt{B=64} boundary clamp and a $\ge 12$-token narrow suffix gate, fixed a multi-turn agent regression on both stock and overlay arms;
+(2) enabling the self-match probe guard (\texttt{HARO\_SUFFIX\_SELF\_MATCH\_MAX\_T=0}) eliminated 100\% of novel self-match wide probes (0.00~ms wide overhead vs.\ 1,997~ms at cap 128) while propelling $T=1024$ copy-paste refactor to 1,234.0~tok/s ($3.73\times$ vs.\ AIMD off, 15.43~tok/s/W, 3,118/3,118 = 100\% wide acceptance, 0 rewinds);
+and (3) applying our opt-in $+0\text{ B}$ native thinking-control trunk overlay cut average thinking tokens by $-58.6\%$ ($601.1 \to 249.1$) and total wall time from 296.4~s to 183.9~s on our internal coding and math prompts.
+Under pure-VRAM multi-serve, strict 40/40-layer concurrency doubled to $C=16$ (340.2~sum, 798~MiB free), peaking at $C=12$ (251.90~agg / 341.59~sum / 28.47/stream), while elastic 0-WDDM serving scaled to $C=32$ (112.32~agg, 144/144 streams, 0 bleed) and Native Vision (BF16) ran with a 160.8~ms Turn-2 hit and 2,070.9~MiB free VRAM.
 
 \begin{table}[t]
 \centering
-\caption{Multi-concurrency scaling across 24~GB RTX~3090 (250.00~W exact), 16~GB Laptop RTX~4090 (80.00~W exact), and 16~GB Mac Mini M4 (strictly 0 OS swap-outs). Every row reports aggregate/steady and per-stream throughput with 0 cross-slot bleed and 0 WDDM/swap.}
-\label{tab:multiconc}
+\caption{80.000~W 16~GB Laptop RTX~4090 wide-verify self-match guard and thinking-control overlay ($\texttt{max\_tokens}=131{,}072$, 1,653 1-Hz NVML samples, max $79^\circ\text{C}$, 0 breaches, 0 WDDM).}
+\label{tab:laptop_megazord}
 \small
 \begin{fittable}
-\begin{tabular}{@{}llrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Hardware & Workload / Tier & Concurrency & Agg / Steady & Per-Stream (\texttt{tok/s}) & Pass / Needles & Sum / Headroom & Bleed \\
+Gate / Configuration & Workload & Speed (\texttt{tok/s}) & Power Eff. & Wide Acceptance & Think Tok / Wall & Extra VRAM / WDDM \\
 \midrule
-\textbf{RTX 3090 250~W} & \textbf{\texttt{Base} \texttt{W48} Lockstep} & \textbf{$C=16 / 32 / 40$} & \textbf{529.1 / 562.8 / 567.2} & \textbf{39.7 / 21.2 / 17.1} & \textbf{88/88 pass} & \textbf{634.9 / 719.0 / 685.4 sum} & \textbf{0} \\
-\textbf{RTX 3090 250~W} & \textbf{Live \texttt{Vortex-D v0.6} Multi} & \textbf{$C=32 / 40$} & \textbf{504.6 / 501.7 agg} & \textbf{25.8 / 20.0} & \textbf{72/72 pass} & \textbf{824.7 / 798.5 sum ($-363$M)} & \textbf{0} \\
-\textbf{RTX 3090 250~W} & \textbf{\texttt{Base} $4\times 256\text{K}$ (1.00M)} & \textbf{$C=4$ (999.6K)} & \textbf{306.50 agg} & \textbf{111.0 / slot} & \textbf{4/4 T1 \& T2} & \textbf{443.8 sum (19.6G peak)} & \textbf{0} \\
-\textbf{RTX 3090 250~W} & \textbf{\texttt{Daily} \texttt{W48} / Live \texttt{v0.6}} & \textbf{$C=12$ (\texttt{DF2} / \texttt{VX})} & \textbf{328.9 / 285.1 agg} & \textbf{30.4 / 31.6} & \textbf{24/24 pass} & \textbf{400.8 / 379.3 sum (pk 410)} & \textbf{0} \\
-\textbf{RTX 3090 250~W} & \textbf{\texttt{Base} $8\times 64\text{K}$ + SRPF} & \textbf{$C=8$ (505K live)} & \textbf{372.60 agg} & \textbf{57.25 / 60.41} & \textbf{8/8 needles} & \textbf{SRPF 5.44~s p95 (3.19$\times$)} & \textbf{0} \\
-RTX 3090 250~W & \texttt{Base} $4\times 256\text{K}$ (Base) & $C=4$ (991K KV) & 283.58 agg & 73.23 / slot & 4/4 T1 & 4,690 MiB free (40/40L) & 0 \\
+Wide Verify (AIMD Off, \texttt{VXDF}) & Copy-Paste Base & 330.4 & 4.13 t/s/W & --- / 0 rw & 240.6 novel & 0 / 0 \\
+Wide Verify ($T=1024$, self-cap 128) & Copy-Paste Base & 1,160.5 & 14.51 t/s/W & 3,124/3,193 (1 rw) & 1,997~ms nov. probe & 0 / 0 \\
+\textbf{Wide Verify ($T=1024$, self-cap 0)} & \textbf{Copy-Paste Base} & \textbf{1,234.0 ($3.73\times$)} & \textbf{15.43 t/s/W} & \textbf{3,118/3,118 (100\%, 0 rw)} & \textbf{0.00~ms nov. probe} & \textbf{0 / 0} \\
 \midrule
-\textbf{Laptop 4090 80~W} & \textbf{Live \texttt{v0.6} + Multi Records} & \textbf{Base / Daily / $C=12$ / PLD $C=8$} & \textbf{207.2 / 30.7; 326.9 / 502.0 st} & \textbf{25.9 / 55.2 /sl} & \textbf{512/512; 20/20} & \textbf{1.25~ms TC; 276.8 T2 ($\le 83^\circ\text{C}$)} & \textbf{0} \\
-\textbf{Laptop 4090 80~W} & \textbf{\texttt{Base} \texttt{W32} PLD Repo} & \textbf{$C=4 / 8$ shared} & \textbf{273.4 / 262.6} (\textbf{480/502}) & \textbf{110.4 / 55.2} & \textbf{4/4 / 8/8 exact} & \textbf{0 WDDM, $\le 68^\circ\text{C}$} & \textbf{0} \\
-\textbf{Laptop 4090 80~W} & \textbf{\texttt{Base} Long-Ctx Multi} & \textbf{$8\times 32\text{K}$ / $4\times 96\text{K}$} & \textbf{118.7 / 111.6 steady} & \textbf{43.9 / 38.5} & \textbf{12/12 needles} & \textbf{704 / 579 MiB free (0 WDDM)} & \textbf{0} \\
-Laptop 4090 80~W & \texttt{Base} Elastic Max & $C=32$ / $4\times 192\text{K}$ & 45.06 agg / 55.9 r/s & 1.97 / 21.65 & 32/32 / 4/4 & 530K live (0 WDDM) & 0 \\
-\midrule
-\textbf{Mac Mini M4 16~GB} & \textbf{\texttt{CopyPtr+Engram} $T=16$} & \textbf{\texttt{RES2} Edit / $C=4$ / 256K} & \textbf{48.8 / 49.9 agg} (\textbf{60.6 r0}) & \textbf{14.2/sl; 85.6\% ZF} & \textbf{8/8; 3/3 256K} & \textbf{56.8 sum; 26.8 Vis (+0~B, 0 sw)} & \textbf{0} \\
-\textbf{Mac Mini M4 16~GB} & \textbf{Live \texttt{VXDF} + \texttt{RES2}} & \textbf{5-Dom / $C=4$ CoW / 512K} & \textbf{42.3 / 52.6 agg} & \textbf{15.1/sl; 90A/100C} & \textbf{8/8; 3/3 512K} & \textbf{60.6 sum; 25.0$\times$ Vis (0 sw)} & \textbf{0} \\
-\textbf{Mac Mini M4 16~GB} & \textbf{Native \texttt{MIH1} Zero-LUT} & \textbf{$B=1$ Edit / $C=2$ CoW} & \textbf{71.8 / 71.4 sum} & \textbf{71.8 / 35.7} & \textbf{0.074 ms fork} & \textbf{3.55$\times$ SRPF (0 swap)} & \textbf{0} \\
-\textbf{Mac Mini M4 16~GB} & \textbf{\texttt{MIH1} + \texttt{RES2} Batched} & \textbf{$C=4$ Novel / Repo} & \textbf{37.2 / 48.5 wall} & \textbf{15.6 / 14.1} & \textbf{4/4 / 8/8} & \textbf{62.4 / 56.4 sum (0 swap)} & \textbf{0} \\
-Mac Mini M4 16~GB & $4\times$Repo PLD-Pool & $C=4$ (22.7K) & 54.05 wall / 61.02 sum & 15.26 / slot & 8/8 needles & 1,061 MiB (0 B GPU PLD) & 0 \\
+Laptop 4090 Stock (No Overlay) & Internal prompts & 237.89 & 2.97 t/s/W & --- & 601.1 tok / 296.4~s & 0~B (3.29~GiB free) \\
+\textbf{Laptop 4090 +0~B ThinkingCap} & \textbf{Internal prompts} & \textbf{241.49} & \textbf{3.02 t/s/W} & --- & \textbf{249.1 ($-58.6\%$) / 183.9~s} & \textbf{+0~B (3.29~GiB free)} \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
+\subsection{250~W RTX~3090: $C=181$ Concurrency, Live 4M Splat-Page-Router, 10M DMA, and Bit-Exact Cold Prefill}
+Figure~\ref{fig:context_vram} and Table~\ref{tab:splat_dma_5trit} compile four verified 250.00~W RTX~3090 results (65,805+ cumulative 1-Hz NVML samples across all 3090 sweeps, 0 breaches, 0 new Xids, max $71.0^\circ\text{C}$):
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig2_haro_context_vram_scaling.pdf}
+\caption{Multi-million-token memory and PCIe scaling on a single 250.00~W 24~GB RTX~3090: (a) pure-VRAM footprint of Dao AI Lab \texttt{SealKV-TQT} (3.00M max at 23.0~GiB, OOM at 3.25M) vs.\ live 4.00M two-level bounding-sphere Splat-Tree (13.55~GiB / 13,880~MiB, 147.9~tok/s) and live 8.00M decode (KV pages in host RAM: 14.4~GiB VRAM, 43.7~GiB host RAM, 119.9~tok/s); (b) native PCIe Gen4 DMA \texttt{Splat-Page-Router} cutting host-to-GPU transfer $1{,}953\times\text{--}4{,}883\times$ down to 11.25~MiB/step up to 10.00M tokens.}
+\label{fig:context_vram}
+\end{figure}
+
+\begin{itemize}
+ \item \emph{Pure-VRAM Multi-Serve Ceiling ($C=181$) and 1,241~tok/s Wide Refactor:} Eliminating serial per-slot launches, adopting \texttt{W48} fair lockstep (emit latency $11.03 \to 0.17\text{ ms}$, 99.6\% GPU math), and pairing live 193.7~MiB \texttt{Vortex-D v0.6} ($-363\text{ MiB}$ vs.\ \texttt{DFlash2}) scales non-5-trit \texttt{MIH1 Base} release batches to 635.9--644.0~agg tok/s at $C=80\text{--}96$ (824.71~sum at $C=32$). Pushing pure-VRAM slot density at 4K context per session reaches a verified non-5-trit physical ceiling of $C=181$ concurrent sessions (0 bleed, 189.3~agg tok/s, 1.60~tok/s/stream, clean physical OOM at $C=182$). Porting the self-match guard raises $T_{\max}=1024$ copy-paste refactor to a 250~W RTX~3090 record of 1,241.13~tok/s decode (864.62~e2e, $+12.1\%$ over 1,107, 512/512 bit-exact OFF parity).
+ \item \emph{Pure-VRAM \texttt{SealKV-TQT} (3.00M) vs.\ Live Two-Tier Paged 4.00M (147.9~tok/s) and 8.00M (host RAM, 119.9~tok/s):} With \texttt{--splat-kv off}, Haro maintains 517/517 bit-exact parity against frozen Dao AI Lab \texttt{SealKV-TQT}~\cite{sealkv2026} (3.00M pure-VRAM ceiling at 23.0~GiB; clean OOM at 3.25M). At 32K--256K, clustered 4-bit \texttt{Splat-KV} (zero diagonal MGF variance bytes per~\cite{tenorio2026splatkv}) trims $-462\text{ MiB}$ vs.\ \texttt{SealKV-TQT + LSA-32} (13,426 vs.\ 13,888~MiB) and runs Native Vision (BF16) at 299--386~tok/s (0 recaptures). Because query-blind value averaging loses exact single-pass recall on random-UUID multi-key distractors, Haro pairs compact VRAM summaries with exact Host-RAM \texttt{Q4} pages (\texttt{Two-Tier Hybrid Q4 Paged}: 76.0\% 8K RULER and 100\% across all 8 NIAH tasks at $8.66\times$ smaller GPU KV~\cite{tenorio2026splatkv}): live 4.00M Splat-Tree decode runs at 147.9~tok/s in 13.55~GiB VRAM (13,880~MiB; 10.01~GiB free), and live 8.00M serving (KV pages in host RAM) runs at 119.9~tok/s decode (2,744~tok/s prefill, 14.4~GiB VRAM, 43.7~GiB host RAM, 0 swaps).
+ \item \emph{Live End-to-End 4.00M \texttt{--splat-page-router on} (138.83~tok/s) and 10M Standalone DMA:} Wiring Full-256D global-mean-centered LSA over a $64\times$ VRAM Splat Page Index (432~B/page/head $= 2.34\%$ of KV) with $\pm 1$ boundary halos and coalesced \texttt{uint4} GPU PCIe gathers over pinned exact Host-RAM \texttt{Q4\_0} pages (100\% CUDA-graph safe, 0 CPU--GPU sync) removes the $>256\text{K}$ speed wall live in Haro Engine: at filled 4.00M tokens (4,000,014 prompt tokens), Haro runs at 3,881.8~tok/s prefill ($2.47\times$ vs.\ 1,571.4), 138.83~tok/s decode ($7.12\times$ faster than 19.51), and 14,184~MiB peak VRAM (9.71~GiB free, 9,944~MiB; filled 3.00M runs at 3,882.7~pf / 132.09~dec / 14,036~MiB). In standalone async PCIe Gen4 DMA (23.1--24.1~GB/s, 1.595\% VRAM index), the same architecture scales to 8.00M (42.92~GiB of KV pages in host RAM, $3{,}906\times$ PCIe cut) and 10.00M tokens (53.64~GiB Host KV, 876.2~MiB VRAM index, $\min\cos = 0.99848$, $4{,}883\times$ PCIe cut from 53.64~GiB to 11.25~MiB/step, 88.6~tok/s projected decode).
+ \item \emph{Bit-Exact \texttt{v4} Cold Prefill ($1.246\times$ at 4M) and 5-Trit Quarantine Scope:} Enabling the bit-exact 4-head warp-shared K/V prefill kernel accelerates cold ingestion by $1.20\times$ at 64K, $1.23\times$ at 256K, $1.241\times$ at 1.00M (286.6 vs.\ 355.6~s), and $1.246\times$ at 4.00M (1,069.2 vs.\ 1,332.5~s), lowering prefill energy from 84.28 to 67.65~J/1K~tok. Separately, our experimental zero-LUT 1.729~bpw 5-trit/byte kernel (0 register spills across 25 kernels, $-1.484\text{ GiB}$ offline) drops SQNR by $-4.8\text{ dB}$ ($7.21\text{ dB}$) under online PTQ without ternary QAT, causing 16K CoT repetition on novel reasoning and degraded vision arithmetic; accordingly, \texttt{--mih-5trit} is quarantined OFF by default and excluded from promoted serving configurations.
+\end{itemize}
+
 \begin{table}[t]
 \centering
-\caption{Kernel-launch ablation, \texttt{W48} fair lockstep (250~W roofline proof), and live \texttt{Vortex-D v0.6} CUDA serving breakdown on EVGA RTX~3090 24~GB (\texttt{250.00~W} exact, max $71.0^\circ\text{C}$, 0 breaches, 0 prod Xids, $\texttt{max\_tokens}=131{,}072$, 512/512 bit-exact greedy parity).}
-\label{tab:kernel_ablation_3090}
+\caption{250.00~W EVGA RTX~3090 (24~GB) native CUDA \texttt{Splat-KV}, live end-to-end 4.00M and standalone 10.00M PCIe Gen4 DMA \texttt{Splat-Page-Router}, $C=181$ concurrency, and bit-exact \texttt{v4} cold prefill receipts (0 NVML breaches, max $71.0^\circ\text{C}$, 0 new Xids).}
+\label{tab:splat_dma_5trit}
 \small
 \begin{fittable}
-\begin{tabular}{@{}llrrrrl@{}}
+\begin{tabular}{@{}llrrrrrl@{}}
 \toprule
-Gate / Ablation & Arm / Flag (Default) & Baseline & \textbf{Optimized} & Delta / Speedup & Pass / Bleed & Reproducibility Note \\
+Subsystem / Depth & Mode / Config & Device VRAM & Host KV & Parity / Fidelity & Latency / BW & Speed / Delta & Key Systems Finding \\
 \midrule
-Greedy Parity & \texttt{haro-server} \texttt{W48} \& \texttt{VXDF} & 263.94 tok/s & 262.91 tok/s & \textbf{512/512 exact} & True / 0 & Bit-exact \texttt{W48} + \texttt{Mode L/T\_OPT} \\
-\texttt{MIH1 Base} $C=16$ & \texttt{W48} Fair Lockstep (ON) & 509.17 & \textbf{529.07 agg} & $+19.9$ & 16/16 / 0 & 634.90 sum; 4,814 MiB free \\
-\texttt{MIH1 Base} $C=32 / 40$ & \texttt{W48} Lockstep / Wide \texttt{W32} & 520.1 / 524.6 & \textbf{562.8 / 567.2} & \textbf{719.0 sum ($C=32$)} & 72/72 / 0 & Emit $11.03 \to 0.17\text{ ms}$ (249.4~W) \\
-\texttt{Mih-4.1 Daily} $C=12$ & \texttt{W48} Lockstep (ON) & 313.78 & \textbf{328.92 agg} & $+15.1$ (peak) & 12/12 / 0 & Daily $C=8$ \textbf{407.21 sum} \\
+Pure-VRAM \texttt{SealKV-TQT} & 3.00M ($12\times$ YaRN) & 23,590 MiB & 0~B & --- & 2,641 pf & 345.7 dec (\texttt{v0.6}) & Physical OOM @ 3.25M \\
+Clustered \texttt{Splat-KV} 32K--256K & $r=16$, sal 8\%, 0 var & 13,426 MiB & 0~B & 517/517 OFF par. & $-462\text{ MiB}$ & vs.\ SealKV 13,888 MiB & Vision 299--386 t/s \\
+\textbf{Live 4.00M Splat-Tree} & \textbf{Two-level + Host Q4} & \textbf{13.55 GiB} & Pinned Q4 & \textbf{10.01 GiB free} & 3,880 pf & \textbf{147.9 tok/s dec} & \textbf{0 CPU--GPU sync} \\
+\textbf{Live 8.00M (KV in host RAM)} & \textbf{Direct Host Q3/Q4} & \textbf{14.4 GiB} & \textbf{43.7 GiB host RAM} & \textbf{0 OS swaps} & 2,744 pf & \textbf{119.9 tok/s dec} & 8,029,999 tok (host RAM) \\
+Two-Tier Hybrid Q4 Paged & 8K RULER (Qwen3-8B) & 124.7 MiB KV & Host Q4 & \textbf{76.0\% / 8/8 NIAH} & 1.46 ms H2D & $8.66\times$ less GPU KV & 88.5~KiB lex.\ index \\
 \midrule
-\textbf{Live \texttt{Vortex-D v0.6}} & \texttt{--draft-vxdf} Solo (Base/Daily) & 340.1 / 203.0 & \textbf{341.0 / 211.7} & \textbf{$+4.3\%$ Daily; 1.17~ms} & 18/20A, 15/15C & \textbf{$-363.0\text{ MiB}$}, 0\% OOV, 0.0 diff \\
-\textbf{Live \texttt{Vortex-D v0.6}} & Multi Base $C=32 / 40$ \& Daily $12$ & 685.4 / 364.5 DF2 & \textbf{824.7 / 798.5 / 379.3} & \textbf{RealBench 225.9 t/s} & 84/84 / 0 & 4/4 Vision ($-20\%$ wall), 0 rec. \\
-$C=8\times 64\text{K}$ CoW Attn & \texttt{cow1} 512-CTA (OPT-IN) & 26.06 ms / 314.97 & \textbf{4.70 ms / 372.60} & \textbf{5.5$\times$ / $+18.3\%$} & 8/8 / 0 & 8.125 KB smem, 0 spills \\
-Mixed Burst $C=16$ & \texttt{HARO\_PYSERVE\_SRPF=1} (ON) & 17,434.8 ms p95 & \textbf{5,440.4 ms p95} & \textbf{3.20$\times$ ($-68.8\%$)} & 16/16 / 0 & Confirmed ($\le 5.5\text{ s}$ PASS) \\
+\textbf{Live Server Router (3.00M)} & \textbf{Full-256D LSA + $\pm 1$} & \textbf{14,036 MiB} & Pinned Q4 & --- & \textbf{3,883 pf} ($2.47\times$) & \textbf{132.1 dec ($5.18\times$)} & \textbf{9.86~GiB VRAM FREE} \\
+\textbf{Live Server Router (4.00M)} & \textbf{Full-256D LSA + $\pm 1$} & \textbf{14,184 MiB} & Pinned Q4 & --- & \textbf{3,882 pf} ($2.47\times$) & \textbf{138.8 dec ($7.12\times$)} & \textbf{9.71~GiB FREE, 0 sync} \\
+PCIe4 DMA Router (8.00M, KV in host RAM) & Standalone Top-32 & 701.0 MiB (1.6\%) & 42.92~GiB & $\cos .9985$ & 24.02~ms (23.1~GB/s) & \textbf{3,906$\times$ PCIe red.} & 102.6 proj.\ tok/s \\
+\textbf{PCIe4 DMA Router (10.00M)} & Standalone Top-32 & \textbf{876.2 MiB (1.6\%)} & 53.64~GiB & $\cos .9985$ & 29.39~ms (23.1~GB/s) & \textbf{4,883$\times$ PCIe red.} & 88.6 proj.\ tok/s \\
+\midrule
+\textbf{Pure-VRAM $C=181$ \& \texttt{v4} Prefill} & 181 slots / 4M cold & \textbf{24.0 GiB} & 0~B & \textbf{181/181 (0 bleed)} & \textbf{1,069~s} (4M) & \textbf{189.3 agg / 1.246$\times$} & \textbf{67.65 J/1K}; OOM @$182$ \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\subsection{Tiered KV Paging (Ping-Pong Prefetch), Zero-Retrain GraphRAG CoW, and Native Vision (BF16)}
+\subsection{Zero-Swap 16~GB Apple~M4 (1.00M Live / 2.50M Pure-Metal Splat-KV), Tiered KV Paging, and 12~GB Turing}
+On 16~GB Mac Mini M4 (11.840~GiB / 12,124~MiB wired Metal ceiling, strictly 0 OS swap-outs across all promoted runs), integrating native C++/Apple Metal \texttt{Splat-KV} (\texttt{--splat-kv on}, opt-in default \texttt{off}) inside fused \texttt{fa\_vec\_common.metal} shatters the prior 512K \texttt{tqt\_kv4} pure-Metal boundary.
+With \texttt{--splat-kv off}, Haro maintains 100\% character-exact parity against frozen baseline (29.44 vs.\ 29.51~tok/s at $T=1$; 49.36 vs.\ 49.36 at $T=64$, 0 swaps), while standalone Metal clustered \texttt{Splat-KV} FlashAttention matches the exact FP64 reference at $\cos = 1.000000$ ($\max\text{err} \le 1.73\times 10^{-5}$, 0 NaN/Inf) across \texttt{F16}, \texttt{Q4\_0}, \texttt{TQT\_KV4}, and \texttt{TQT\_KV5}.
+Activating \texttt{--splat-kv on} with higher-SQNR \texttt{tqt\_kv5} (which previously OOM'd above 12,124~MiB at 512K) runs 512K (493,648 live tokens, 148.10~pf / 25.62~dec [$+53.1\%$ vs.\ 16.73], 10,414~MiB saving $-1{,}522\text{ MiB}$, 0 swaps), 768K (748,052 live tokens, 146.53~pf / 24.76~dec, 10,606~MiB, 0 swaps), and 1.00M filled context (1,048,576 \texttt{n\_ctx} / 1,002,450 live prompt tokens after 244 online compactions, 145.24~pf, 23.90~tok/s no-draft decode [$+42.9\%$ faster than prior 512K \texttt{tqt\_kv4} and $+9.4\%$ faster than 256K OFF], 10,813~MiB wired Metal with 1,308~MiB free, 0 OS swap-outs).
+The pure-Metal working-set allocation ladder boots and decodes cleanly up to 2.50M context (2,621,440 \texttt{n\_ctx}, $7.09\times$ physical cell compression, 28.90~tok/s) at 11,903~MiB wired Metal (220~MiB free, 0 swaps; $>2.50\text{M}$ crosses the 12,124~MiB working-set limit), while Turn-2 Native Vision (BF16) runs with \texttt{--splat-kv on} ($10.45\times$ TTFT speedup, 10,294~MiB, 0 swaps) alongside 1-click smoke passes (38.13~tok/s OFF / 37.07~tok/s ON, 0 swaps).
+Wide Suffix-AIMD ($T=256$) drives copy-paste refactor to 88.62~tok/s on \texttt{RES2-0} ($3.12\times$ vs.\ $T=1$, 98.6\% Zero-FLOP, $\sim 71\%$ of M4's 125~tok/s prefill roofline) and 78.19~tok/s on \texttt{RES2-512}; offloading only the 193~MiB drafter to M4's SME2 CPU doubles zero-swap concurrency from $C=6$ to $C=12$ (48K ctx, 0 bleed, 108.20~sum / 49.57~agg, 9.02/stream, 790~MiB free, 0 swaps; $C=14$ maps the zero-swap wall).
+Consistent with \texttt{FastKernels}~\cite{oliaro2026fastkernels}, a 64~KiB codebook LUT beat ALU $1.52\times$ in an L2-hot 1-layer microbench yet lost $-10.7\%$ to $-27.9\%$ throughput ($+12.0\%$ to $+38.7\%$ latency overhead) under real 40-layer 7.97~GiB streaming, confirming zero-LUT register decoding as mandatory on unified memory.
 
-Table~\ref{tab:vv_graphrag} summarizes prefix-branching GraphRAG (\texttt{KGBench-24}: 8 lookup, 8 multi-hop, 8 counterfactual questions over a 26K knowledge pack; 0/24 parametric baseline confirming zero leakage), Tiered KV \texttt{Ping-Pong Prefetch}, and Native Vision (BF16) coexistence on persistent zero-restart servers.
-On 250.00~W RTX~3090, \texttt{Ping-Pong Prefetch} parks a 32K session in 50.8--66.5~ms, restores in 16.1--16.9~ms, cuts 32K warm TTFT by $51.28\times$ ($10{,}605.1 \to 206.8\text{ ms}$) and $2\times 256\text{K}$ warm TTFT by $180.0\times$ ($84.0 \to 0.47\text{ s}$, 0 bleed), while the same server passes 4/4 Native Vision (BF16) queries alongside a 4-LoRA bank and dynamic router-bias mask with 0 CUDA-graph recaptures.
-On 80.00~W 16~GB Laptop RTX~4090, one persistent server runs 24/24 GraphRAG ($16.66\times\text{--}18.85\times$ warm TTFT, $3.1\,\mu\text{s}$ LoRA hot-swap, $174.1\,\mu\text{s}$ router-bias hot-swap, bit-exact neutral reset), 6/6 \texttt{Ping-Pong Prefetch} ($14.57\times$ mean TTFT), and 4/4 Native Vision (BF16) (2,821.9~MiB free, 0 WDDM, 0 recaptures).
-On 16~GB Mac Mini M4 (0 OS swap-outs), async-NVMe CoW GraphRAG scores 24/24 with $287.6\times\text{--}291.4\times$ warm TTFT speedup ($159.58\text{ s} \to 550.3\text{ ms}$), $0.52\text{ ms}$ LoRA toggle, and $0.015\text{ ms}$ lock-free Metal router masking ($+0.00\%$ zero-bias overhead).
-On 12~GB Turing RTX~2060 (125.00~W exact, $\le 11.8\text{ GiB}$, 0 swap), HTTP serving with \texttt{DFlash2 K=8} delivers 4/4 Native Vision (BF16) + 2/2 follow-ups with $2.00\times\text{--}2.09\times$ Turn-2 KV prefix reuse ($1.027 \to 0.491\text{ s}$ and $0.984 \to 0.493\text{ s}$), 57.7~tok/s speculative vision decode ($+28\%$ vs.\ 45 without \texttt{DFlash2}), and $9.6\,\mu\text{s}$ p50 LoRA hot-swap with 0 CUDA-graph recaptures across 8/8/8 captures (835/835 bit-exact greedy parity).
+Table~\ref{tab:vv_graphrag} summarizes Tiered KV Paging (\texttt{Ping-Pong Prefetch}), zero-retrain 26K GraphRAG CoW, lock-free microsecond adapter hot-swaps, and Native Vision (BF16) coexistence across persistent zero-restart servers.
+On 250~W RTX~3090, \texttt{Ping-Pong Prefetch} cuts $2\times 256\text{K}$ warm TTFT $178.7\times$ ($84.0 \to 0.47\text{ s}$, 0 bleed) alongside 3.5~$\mu$s LoRA swaps and 13.4~$\mu$s router masks.
+On 80~W Laptop RTX~4090, one persistent server runs GraphRAG CoW ($18.85\times$ warm TTFT, 3.1~$\mu$s LoRA swap), \texttt{Ping-Pong Prefetch} ($14.57\times$), and Native Vision (BF16) at 0 WDDM and 0 recaptures.
+On 16~GB Mac Mini M4, \texttt{F\_NOCACHE + APPLE\_LZ4} NVMe CoW GraphRAG reaches a $291.4\times$ warm TTFT speedup (0.015~ms Metal router mask, 0 swaps).
+On 12~GB Turing RTX~2060 (125.00~W exact, $\le 11.8\text{ GiB}$, 0 swap), resizing single-CTA LSA-PCA to $k=40$ (61,216~B SMEM) eliminated all 10/10 CPU fallbacks and ran 250,043 tokens (654.4~pf / 62.6~dec), Native Vision (BF16) at 57.7~tok/s ($2.09\times$ Turn-2 reuse), and 9.6~$\mu$s LoRA hot-swaps with 0 recaptures.
 
 \begin{table}[t]
 \centering
-\caption{Tiered KV Paging (Ping-Pong Prefetch), zero-retrain 26K GraphRAG CoW (\texttt{KGBench-24}), microsecond adapter hot-swaps, and Native Vision (BF16) coexistence across persistent zero-restart Haro servers.}
+\caption{Tiered KV Paging (Ping-Pong Prefetch), zero-retrain 26K GraphRAG CoW, microsecond adapter hot-swaps, and Native Vision (BF16) coexistence across persistent zero-restart Haro servers.}
 \label{tab:vv_graphrag}
 \small
 \begin{fittable}
 \begin{tabular}{@{}llrrrrr@{}}
 \toprule
-Platform & Workload & Accuracy / Recall & Warm TTFT Speedup & Adapter Swap & Recaptures & Bleed / WDDM \\
+Platform & Workload & Coexisting Work & Warm TTFT Speedup & Adapter Swap & Recaptures & Bleed / WDDM \\
 \midrule
-\textbf{RTX 3090 250~W} & \textbf{2$\times$256K \texttt{Ping-Pong} + Vis} & \textbf{2/2 + 4/4 T1/T2} & \textbf{180.0$\times$ KV / 2.28$\times$ Vis} & \textbf{0.47 s / 21.6 $\mu$s} & \textbf{0} & \textbf{0 / 0 bleed} \\
-RTX 3090 250~W & Native Vision + 4-LoRA & 4/4 PASS & 634--1,152 ms & 3.5 $\mu$s / 13.4 $\mu$s & 0 & 0 / --- \\
-Laptop 4090 80~W & 26K GraphRAG CoW & 0/24 $\to$ \textbf{24/24} & \textbf{16.66$\times$--18.85$\times$} & \textbf{3.1 $\mu$s} / 174 $\mu$s & 0 & 0 / 0 \\
-Laptop 4090 80~W & \texttt{Ping-Pong} + Vision & 6/6 + 4/4 PASS & \textbf{14.57$\times$} mean & 0 restarts & 0 & 0 / 0 \\
-Mac Mini M4 16~GB & 26K CoW + Native Vision & 24/24 + 4/4 T2 & \textbf{291.4$\times$ CoW / 25.1$\times$ Vis} & 0.11 ms / 0.94 ms & 0 & 0 / 0 swap \\
-RTX 2060 12~GB 125~W & Native Vision + 4-LoRA & 4/4 + 2/2 T2 & \textbf{2.00$\times$--2.09$\times$} (57.7 t/s) & \textbf{9.6 $\mu$s} / 24.1 $\mu$s & 0 & 0 / 0 swap \\
+\textbf{RTX 3090 250~W} & \textbf{2$\times$256K \texttt{Ping-Pong} + Vis} & \textbf{2 sessions + vision T1/T2} & \textbf{178.7$\times$ KV / 2.28$\times$ Vis} & \textbf{0.47 s / 21.6 $\mu$s} & \textbf{0} & \textbf{0 / 0 bleed} \\
+RTX 3090 250~W & \texttt{Splat-KV} + Native Vision & vision at 334--386 t/s & 0 OOM (14.6~GiB pk) & 3.5 $\mu$s / 13.4 $\mu$s & 0 & 0 / --- \\
+Laptop 4090 80~W & 26K GraphRAG CoW + Vision & CoW slab + vision & \textbf{16.66$\times$--18.85$\times$} & \textbf{3.1 $\mu$s} / 160.8~ms T2 & 0 & 0 / 0 \\
+Mac Mini M4 16~GB & 26K CoW + Native Vision & CoW slab + vision T2 & \textbf{291.4$\times$ CoW / 25.1$\times$ Vis} & 0.11 ms / 0.015 ms & 0 & 0 / 0 swap \\
+RTX 2060 12~GB 125~W & Native Vision + 4-LoRA & vision + LoRA T2 & \textbf{2.00$\times$--2.09$\times$} (57.7 t/s) & \textbf{9.6 $\mu$s} / 24.1 $\mu$s & 0 & 0 / 0 swap \\
+RTX PRO 6000 96~GB & Native Vision + \texttt{VXDF v0.6} & vision at 537--758 t/s & 93.1~ms T2 hit & 27.9~GiB pk & \textbf{0 steady} & 0 / 0 OOM \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Public External SOTA Benchmarks, 4-Silicon Long-Context Convergence, and Live Yamazumi Takt Profiling}
+\label{sec:external_sota_takt}
+
+To verify quality independently of internal suites and diagnose remaining silicon walls dynamically, Haro exposes live per-gear Yamazumi Takt-Time telemetry (\texttt{HARO\_TAKT\_TRACE=1}, emitting \texttt{X-Haro-Takt-Trace} headers across OpenAI/Anthropic endpoints and \texttt{GET /v1/takt}) alongside full standardized external benchmarks ($\texttt{max\_tokens}=131{,}072$, Table~\ref{tab:external_sota}):
+\begin{itemize}
+ \item \emph{Public Long-Context, Multimodal, Reasoning, and Tool Benchmarks (BF16 Reference Pending):} On NVIDIA \texttt{RULER} (13 tasks, 25-sample subset), \texttt{MIH1 Base} reaches 97.23\% at 64K and 96.92\% at 128K (97.08\% mean, 11/11 synthetic retrieval tasks at 100\%). On a 250~W RTX~3090 with Native Vision (BF16), \texttt{MIH1 Base} scores 70.2\% (632/900; 95\% CI 67.2\%--73.1\%) on FULL \texttt{MMMU} and 872/1,000 on FULL \texttt{OCRBench v1}. On Blackwell 96~GB, \texttt{Mih-4.1 Daily} and \texttt{MIH1 Base} reach 88.2\% / 87.0\% on \texttt{MATH-500}, 50.0\% / 33.3\% on \texttt{AIME 2025} ($n=30$), and 69.0\% / 78.0\% Non-Live AST (74.2\% / 77.4\% Live AST) on \texttt{BFCL v4}. Matching same-protocol BF16 reference evaluations are pending; all public quality scores are therefore reported as standalone pack measurements.
+ \item \emph{Fused Kernels and Live Two-Level Bounding-Sphere Splat-Tree 4.00M on 250~W RTX~3090:} Attacking the exact binding constraints exposed by \texttt{HARO\_TAKT\_TRACE}, enabling fused \texttt{Flash-GDN2} ($0.605 \to 0.573\text{ ms}$, $-5.3\%$) and fused \texttt{MIH1} MoE GEMV ($1.025 \to 0.988\text{ ms}$, $-3.6\%$, 512/512 bit-exact) lifts \texttt{Mih-4.1 Daily} decode to 227.67~tok/s alongside Native Vision (BF16) at 302.7--380.2~tok/s. Activating the two-level bounding-sphere Splat-Tree with fixed beams (\texttt{--splat-tree on}) at filled 4.00M (4,000,014 tokens) slashes \texttt{G3\_qsa\_splat} latency $2.52\times$ ($6.509 \to 2.579\text{ ms/tok}$) and lifts decode to 147.92~tok/s unprofiled (143.00~tok/s profiled, $+58.7\%$) in 13,880~MiB VRAM (13.55~GiB; 10.01~GiB free), while concurrent multi-slot routing runs 64K $C=8$ (247.5~sum), 128K $C=4$ (158.4~sum), and 1.00M $C=2$ (1.96M tokens, 58.2~tok/s/stream, 15.48~GiB VRAM, 0 bleed).
+ \item \emph{Live 4.00M on 80~W Laptop RTX~4090, 1.50M on 16~GB Apple~M4, and 160M Synthetic Scan / 5,723~tok/s on Blackwell:} Porting Splat-Page-Router and \texttt{HARO\_TAKT\_TRACE} to Windows \texttt{sm\_89} (80.000~W exact, 8,848 NVML samples, 0 WDDM, $\le 84^\circ\text{C}$) runs 1.00M (44.08~tok/s, 2,170~pf) and 4.00M (27.54~tok/s, 2,205~pf, 1,200~MiB free) live, zero-bleed concurrency through 1.00M $C=6$ (6.0M alloc; 4M $C=1$ physical 63.7~GiB RAM wall), and Native Vision (BF16). On 16~GB Apple~M4 Metal, \texttt{Splat-KV4} extends live filled zero-swap context to 1.50M tokens (1,501,286 tokens in 535.4~MiB KV, 1,462~MiB free Metal, 24.05~dec / 160.8~pf, 0 swaps) with a 3.00M allocation ceiling (27.71~tok/s). On Blackwell 96~GB, wide Peak-250 reaches 5,723.21~tok/s ($+44.5\%$), \texttt{Mih-4.1 Daily} repeat-stable novel decode reaches 453.0~tok/s, and the two-level bounding-sphere Splat-Tree (synthetic attention-only benchmark with random keys and planted needles) holds 10-layer scan latency near 13.5~ms from 16M to 160M tokens ($493.30 \to 13.54\text{ ms} = 36.43\times$, 81.41~GiB, 99.84\% pruned, $\cos=0.9720$).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Public third-party benchmarks (matching BF16 reference pending; $\texttt{max\_tokens}=131{,}072$) and 4-silicon long-context / Takt-Trace receipts.}
+\label{tab:external_sota}
+\small
+\begin{fittable}
+\begin{tabular}{@{}llrrrrl@{}}
+\toprule
+Benchmark / Silicon Milestone & Tier / Pack & Primary Score / Scale & Secondary / Scope & Speed (\texttt{tok/s}) & VRAM / Mem & Integrity / Notes \\
+\midrule
+\textbf{\texttt{RULER} (64K / 128K)} & \textbf{\texttt{MIH1 Base}} & \textbf{97.23\% / 96.92\%} & 25-sample subset & --- & Blackwell 96G & 11/11 synth.\ 100\%; BF16 pending \\
+\textbf{\texttt{MMMU} (FULL, 900)} & \textbf{\texttt{MIH1 Base}} & \textbf{70.2\% (632/900)} & 95\% CI 67.2--73.1\% & --- & RTX 3090 250~W & Native Vision BF16; BF16 pending \\
+\textbf{\texttt{OCRBench v1} (FULL)} & \textbf{\texttt{MIH1 Base}} & \textbf{872 / 1,000} & Full 1,000 tasks & --- & RTX 3090 250~W & Native Vision BF16; BF16 pending \\
+\texttt{MATH-500} / \texttt{AIME 2025} & Daily / Base & \textbf{88.2\%} / 87.0\% & 50.0\% / 33.3\% ($n=30$) & --- & Blackwell 96G & Public since 2021; BF16 pending \\
+\texttt{BFCL v4 AST} (NL / Live) & Daily / Base & 69.0\% / \textbf{78.0\%} & 74.2\% / \textbf{77.4\%} & --- & Blackwell 96G & Tool-calling AST; BF16 pending \\
+\midrule
+\textbf{4.00M Live Tree (3090)} & \textbf{250~W, \texttt{--splat-tree}} & 4,000,014 tok & G3 $2.52\times$ (2.58~ms) & \textbf{147.9 dec} & 13.55~GiB & 10.01~GiB free; 1M $C=2$ \\
+\textbf{4.00M Live (Laptop 80~W)} & \textbf{16~GB, 0 WDDM} & 4.00M live & conc.\ $1\text{M}\times 6$ & 27.5 dec / 2,205 pf & 1,200~MiB fr. & 4M $C=1$ RAM wall \\
+\textbf{1.50M Live (Apple M4)} & \textbf{16~GB, \texttt{Splat-KV4}} & 1,501,286 tok & 535.4~MiB KV & 24.05 dec / 161 pf & 1,462~MiB fr. & 0 swaps; 3.0M alloc ceiling \\
+\textbf{160M Synth.\ Tree \& Peak (Blackwell)} & \textbf{96~GB \texttt{sm\_120}} & \textbf{$\cos .972$} & \textbf{13.54~ms ($36.43\times$)} & \textbf{5,723 pk / 453 D} & 81.41~GiB & Synth.\ attn-only; 99.84\% pruned \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
 % ==============================================================================
-\section{Hardware Envelope, 1-Hz NVML, and Zero-Swap Methodology}
+\section{Hardware Safety Envelopes and Telemetry Discipline}
 \label{sec:envelope}
 % ==============================================================================
 
-Reproducible consumer-silicon benchmarking requires enforcing strict thermal, power, memory, and output-budget guardrails so peak numbers cannot be inflated by transient boost clocks, silent OS swap thrashing, or truncated completions.
-Every Haro evaluation enforces four mandatory system invariants across all four hardware tiers (Table~\ref{tab:hw_envelope}):
-
-\begin{enumerate}
- \item \emph{Continuous 1-Hz NVML PowerGuard (CUDA Tiers):} Every GPU stage logs 1-Hz telemetry (\texttt{power.limit}, \texttt{enforced.power.limit}, draw, temperature, VRAM free, SM clock) and immediately aborts on any limit breach or thermal latch.
- \begin{itemize}
- \item \emph{RTX~3090 24~GB (\texttt{250.00~W} exact):} Verified across 43,033 continuous 1-Hz samples with 0 breaches, 0 new kernel Xids, and max $71.0^\circ\text{C}$ ($\le 78^\circ\text{C}$ cap).
- \item \emph{Laptop RTX~4090 16~GB (\texttt{80.00~W} exact):} Enforces an immediate kill-guard if \texttt{enforced.power.limit} drops below $79.995\text{ W}$ (preventing the laptop embedded controller from latching to 15~W / 460~MHz), keeps CPU builds quiet during GPU timing, and maintains a $\ge 1{,}024\text{ MiB}$ Windows WDDM safety floor. Verified across 39,411 accepted 1-Hz samples (max $83^\circ\text{C}$) with 0 breaches, 0 thermal latches, and 0 WDDM warnings.
- \item \emph{RTX~2060 12~GB (\texttt{125.00~W} exact):} Enforces $\le 87^\circ\text{C}$, $\le 11.8\text{ GiB}$ VRAM, 0 OS swap, and exclusive single-workload device ownership.
- \end{itemize}
- \item \textbf{Strict Zero-Swapout Unified-Memory Audit (Apple Silicon):} On the 16~GB Mac Mini M4 (\texttt{recommendedMaxWorkingSetSize = 11.840~GiB}), every step records macOS VM \texttt{swapouts\_delta} before and after execution. Disabling hidden SSM checkpoint hoarding (\texttt{--cache-ram 0 --ctx-checkpoints 0}) and switching draft KV to \texttt{q4\_0} eliminated 667,160 baseline swap-outs and held strictly \texttt{swapouts\_delta = 0} across 270+ promoted evaluations including 512K pure-Metal Native \texttt{MIH1}, 41-task RealBench, PLD-Pool multi-serve, and \texttt{CopyPtr+Engram} benchmarks.
- \item \emph{Full SOTA Output Cap ($\texttt{max\_tokens}=131{,}072$):} Every RealBench, GraphRAG, multi-concurrency, and Native Vision (BF16) evaluation runs with a 128K output cap so long reasoning chains and multi-turn tool calls never hit artificial length truncation.
- \item \textbf{Honest Metric Separation and Physical Wall Verification:} Every table separates brand-new \emph{novel} decode from prompt-overlap \emph{edit} decode (both 100\% bit-exact greedy), reports both per-stream and aggregate/sum \texttt{tok/s} for all $C>1$ batches, and explicitly distinguishes verified physical walls (3.25M \texttt{VRAM\_OOM} and $C=48$ \texttt{VRAM\_OOM} on 24~GB RTX~3090; 576K pure-Metal OOM on 16~GB M4) from tested operating points.
-\end{enumerate}
+Reproducible consumer-silicon benchmarking demands strict power, thermal, memory, and output-budget guardrails so peak numbers cannot be inflated by transient boost spikes, hidden OS swap thrashing, or truncated generations (Table~\ref{tab:hw_envelope}):
+(1) \emph{1-Hz NVML PowerGuard:} Every NVIDIA benchmark polls \texttt{enforced.power.limit}, draw, temperature, and free VRAM at 1~Hz, aborting immediately on any power breach or laptop EC latch ($<79.995\text{ W}$).
+(2) \emph{Strict Zero-Swapout Audit:} Every Apple Silicon step logs macOS \texttt{vm\_stat} swap deltas before and after execution and aborts on any non-zero swap-out during promoted tiers.
+(3) \emph{Full 128K Output Cap:} Every agentic, long-context, and Vision gate sets $\texttt{max\_tokens}=131{,}072$ so multi-turn reasoning and tool calls never truncate.
+(4) \emph{Explicit Novel vs.\ Edit Separation:} All tables report novel coding decode separately from wide prompt-overlap refactor decode and report both per-stream and aggregate throughput for $C>1$.
 
 \begin{table}[t]
 \centering
-\caption{Hardware safety envelopes and verified telemetry hygiene across all four Haro consumer silicon tiers.}
+\caption{Hardware safety envelopes and verified telemetry hygiene across all five Haro silicon tiers.}
 \label{tab:hw_envelope}
 \small
 \begin{fittable}
@@ -244,9 +286,10 @@ Every Haro evaluation enforces four mandatory system invariants across all four 
 \toprule
 Hardware Tier & Cap / Envelope & Telemetry Guard & Samples / Runs & Breaches / Xids & Swap / WDDM \\
 \midrule
-RTX 3090 24~GB & 250.00~W, $\le 78^\circ\text{C}$ & 1-Hz NVML + \texttt{journalctl} & 43,033 samples & 0 / 0 prod Xids (max $71^\circ\text{C}$) & 0 OOM \\
-Laptop RTX 4090 16~GB & 80.00~W, $<79.995$~W kill & 1-Hz NVML + WDDM check & 39,411 samples & 0 / 0 latches ($\le 83^\circ\text{C}$) & 0 WDDM \\
-16~GB Mac Mini M4 & 11.84~GiB Metal wired & \texttt{vm\_stat} swap delta & 270+ runs & 0 OOM (valid) & \textbf{0 OS swap-outs} \\
+RTX PRO 6000 Blackwell & 96~GB GDDR7, 100\% VRAM & Native \texttt{sm\_120} determ.\ parity & 12/12 $\times$ 512 exact (text) & 0 OOM / 0 steady rec. & Zero PCIe offload \\
+RTX 3090 24~GB & 250.00~W, $\le 78^\circ\text{C}$ & 1-Hz NVML + \texttt{journalctl} & 58,572+ samples & 0 / 0 new Xids ($\le 71^\circ\text{C}$) & 0 OOM \\
+Laptop RTX 4090 16~GB & 80.000~W, $<79.995$~W kill & 1-Hz NVML + WDDM check & 47,901 samples & 0 / 0 latches ($\le 79^\circ\text{C}$) & 0 WDDM \\
+16~GB Mac Mini M4 & 11.84~GiB Metal wired & \texttt{vm\_stat} swap delta & 300+ runs & 0 OOM (valid) & \textbf{0 OS swap-outs} \\
 RTX 2060 12~GB & 125.00~W, $\le 87^\circ\text{C}$, $\le 11.8$~GiB & 1-Hz NVML + swap audit & 125.00~W exact & 0 / 0 leaks & 0 swap \\
 \bottomrule
 \end{tabular}
@@ -254,26 +297,27 @@ RTX 2060 12~GB & 125.00~W, $\le 87^\circ\text{C}$, $\le 11.8$~GiB & 1-Hz NVML + 
 \end{table}
 
 % ==============================================================================
-\section{Related Work, Limitations, and Conclusion}
+\section{Related Work, Honest Limitations, and Conclusion}
 \label{sec:related_conclusion}
 % ==============================================================================
 
 \paragraph{Related Work.}
-Haro builds directly on PagedAttention in vLLM~\cite{vllm2023}, online 64-token trellis KV compression in SealKV~\cite{sealkv2026}, attention sinks in StreamingLLM~\cite{streamingllm2024}, parallel block-diffusion drafting in DFlash2~\cite{dflash2026}, and hierarchical KV offloading systems including HiCache~\cite{hicache2025}, LMCache~\cite{lmcache2025}, Mooncake~\cite{mooncake2025}, and MoE-Infinity~\cite{moeinfinity2025}, evaluated alongside open engines Strata~\cite{strata}, \texttt{llama.cpp/ggml}~\cite{llamacpp}, and BasinKV~\cite{basinkv}.
-Our full-model cold-DRAM evaluation methodology aligns with \texttt{FastKernels}~\cite{oliaro2026fastkernels}, which demonstrates across 384 production tasks that isolated microbenchmark speedups ($1.6\times\text{--}6.6\times$) often vanish or invert ($\le 1.25\times$) in end-to-end serving---precisely what we observed when a 64~KiB LUT beat ALU in L2 yet lost $-21\%$ to $-38\%$ under 40-layer M4 streaming.
-For the 30/40 linear-recurrent Gated DeltaNet layers of hybrid MoE models like \texttt{Qwen4-35B-A3B}, recent kernel work such as \texttt{Flash-GDN2}~\cite{urumbekov2026flashgdn2} (spectrally bounded decoupled-gate Gated DeltaNet-2 kernels on Blackwell) is directly complementary to Haro's sparse-attention QSA/LSA-32 and \texttt{MIH1} MoE kernels for next-generation linear-recurrent serving.
-Whereas datacenter KV-tiering systems rely on RDMA clusters or high-VRAM server pools, Haro unifies register-decoded 2.125-bit \texttt{MIH1} weights, deferred-commit \texttt{SealKV}, zero-VRAM \texttt{LSA-32 $\pm 1$} halos, and asynchronous single-device host/NVMe CoW paging to serve million-token multimodal workloads on single 12--24~GB GPUs and 16~GB unified-memory desktops.
+Haro builds directly upon PagedAttention in vLLM~\cite{vllm2023}, online 64-token trellis KV compression in SealKV~\cite{sealkv2026}, attention sinks in StreamingLLM~\cite{streamingllm2024}, parallel block-diffusion drafting in DFlash2~\cite{dflash2026}, and hierarchical KV offloading systems including HiCache~\cite{hicache2025}, LMCache~\cite{lmcache2025}, Mooncake~\cite{mooncake2025}, and MoE-Infinity~\cite{moeinfinity2025}, alongside open serving foundations Strata~\cite{strata}, \texttt{llama.cpp/ggml}~\cite{llamacpp}, and BasinKV~\cite{basinkv}.
+Our full-model cold-DRAM benchmarking aligns with \texttt{FastKernels}~\cite{oliaro2026fastkernels}, confirming that isolated microbenchmark LUT gains can invert into $-10.7\%$ to $-27.9\%$ full-model throughput regressions ($+12.0\%$ to $+38.7\%$ latency overhead) on streaming MoE inference.
+For the 30 linear-recurrent Gated DeltaNet layers of hybrid MoE models, \texttt{Flash-GDN2}~\cite{urumbekov2026flashgdn2} on Blackwell is directly complementary to Haro's sparse-attention, \texttt{Splat-KV}, and zero-LUT MoE kernels.
+Within the MuTheta Lab research stack, Haro serves as the unified execution engine for \texttt{MIH1}/\texttt{TQT}~\cite{tenorio2026mih1tqt}, \texttt{Vortex-D}~\cite{tenorio2026vortexd}, \texttt{Splat-KV}~\cite{tenorio2026splatkv}, circuit-aware VRAM pinning~\cite{tenorio2026gearboxes}, and \texttt{BiCore}~\cite{tenorio2026bicore}.
 
-\paragraph{Honest Limitations.}
-Four measured physical walls bound current performance: (1) on 24~GB RTX~3090, \texttt{W48} fair lockstep reduces emit overhead to 0.17~ms/window (99.6\% GPU math), proving that $\sim 562\text{--}567\text{ agg} / 719\text{--}825\text{ sum}$ sits directly on the physical 249.4~W / 250.00~W power-cap roofline (1515--1560~MHz), while live \texttt{Vortex-D v0.6} beats \texttt{DFlash2 K=8} on both tiers (354.8 Base mean / 402.8 edit; 243.6 Daily edit, $-363.0\text{ MiB}$ VRAM, 1.17~ms/step, 0\% OOV) and hits 18/20 Coding \& 15/15 Math at 225.9~tok/s ($1.35\times$ faster wall), with honest note that Suite~B (1--2/6) chose \texttt{write\_file} over \texttt{edit\_file} after $-363\text{ MiB}$ shifted \texttt{--prefill auto:4096} from 2048 to 3072-token chunks; (2) on 16~GB base Apple M4 (120~GB/s bus), Haro reaches 77.52~tok/s live \texttt{VXDF} edit, beats \texttt{UD-IQ2\_XXS} on 41-task RealBench (90.0\% Coding, 100.0\% Math, 0.0\% loops, 34.2~tok/s, $-0.934\text{ GiB}$), and adds $+0\text{ B}$ \texttt{CopyPtr+Engram} $T=16$ (48.84~tok/s $+33.5\%$ \texttt{RES2-512} edit, 56.83~sum $C=4$, 26.80~tok/s Vision, 256K 3/3 at 0 swaps), while honestly confirming that the 120~GB/s memory bus favors $T=8$ on mixed 5-domain mean because $T=16$ reads $\sim 2.5\times$ more unique MoE experts on non-edit prompts; (3) on 16~GB Laptop RTX~4090 (39,411 NVML samples at 80.000~W exact, $\le 83^\circ\text{C}$, 0 WDDM), strict 40/40L pure-VRAM locks at 512K single-stream, $C=12$ (326.90~steady / 197.17~agg), Shared-Repo \texttt{PLD} $C=8$ (501.97~steady / 262.61~agg), $C=8\times 32\text{K}$, and $C=4\times 96\text{K}$ (12/12 needles, 0 WDDM), calibrated FP16-Act TC \texttt{Vortex-D v0.6} (1.248~ms, $\cos=0.999999$, 207.01~MiB) beats \texttt{DFlash2} on BOTH Base (207.19 vs.\ 201.02) and Daily (30.65 vs.\ 30.01) with 512/512 parity and live SSE 276.8~tok/s T2, while elastic host mapping reaches 1.25M (3/3 verbatim, 0 WDDM) with $5\times$ YaRN sensitivity at 1.15M and $d=3$ ($T=32$) novel $C=8$ regressing at 80~W; and (4) on 12~GB Turing RTX~2060 (125.00~W exact), 256K (250,043 tok, 3/3 boundary needles, GPU-native LSA-PCA $k=40$ 0 CPU fallback) is the verified end-to-end safe maximum because an unexplained KVM host crash interrupted 512K prefill inside 11,346~MiB; on 16~GB Ada, $C \ge 4$ routes to 100\%-VRAM \texttt{MIH1 Base}, and on 24~GB RTX~3090 opt-in CoW shared-prefix attention (\texttt{cow1}) leads $8\times 64\text{K}$ (372.60 vs.\ 326.29~agg) whereas standard \texttt{cow0} leads $4\times 64\text{K}$ and $8\times\text{Dense}$.
-
-\paragraph{Future Work: Analytical Gaussian-Splat Cold-KV Attention (\texttt{Splat-KV}).}
-Beyond per-token 4-bit trellis compression (\texttt{TQT-KV4}), ultra-long cold KV tiers can represent key-value groups as analytical Gaussian splats using the closed-form moment generating function (MGF) $\mathbb{E}[\exp(q \cdot k)] = \exp\!\left(q \cdot \mu + \tfrac{1}{2}\, q^\top \operatorname{diag}(\sigma^2) q / d\right)$ to preserve intra-block attention sharpness without storing per-token keys.
-On real 4K and 8K \texttt{Qwen3-8B} KV caches (RTX~PRO~6000 Blackwell), grouping semantically similar keys via 2-means cosine clustering before fitting per-cluster anisotropic MGF variance lifted $16\times$ cold-KV cosine similarity from 0.8543 (Uniform Pool) $\to$ 0.8794 (Clustered Pool) $\to$ 0.8973 (Clustered MGF, $+0.043$ lift) (0.8960 with James--Stein shrinkage; 0.8640 vs.\ 0.8533 at $32\times$; 0.8612 vs.\ 0.8531 at $64\times$)---validating clustered anisotropic Gaussian splats as a strong future cold-KV tier inside Haro's Tiered KV Paging hierarchy.
+\paragraph{Honest Limitations and Scope Boundaries.}
+Five verified boundaries define Haro's current operating envelope:
+(1) \emph{Query-Blind Compression Recall Limit and Quarantined 5-Trit Serving:} Because query-blind value averaging drops on random-UUID multi-key distractors and diagonal MGF variance adds $+16\%$--$19\%$ VRAM without quality gain~\cite{tenorio2026splatkv}, exact multi-million-token recall at 4.00M live (147.9~tok/s), 8.00M live (KV pages in host RAM, 119.9~tok/s), and 10.00M standalone ($4{,}883\times$ PCIe cut) pairs clustered 4-bit VRAM page indices with exact host-RAM \texttt{Q4\_0}/\texttt{TQT-KV4} pages (Table~\ref{tab:splat_dma_5trit}). Similarly, online PTQ repacking of 2.125~bpw \texttt{MIH1 Base} to scalar ternary 5-trit/byte drops SQNR $-4.8\text{ dB}$ ($7.21\text{ dB}$), causing long-CoT loops and degraded vision arithmetic; \texttt{--mih-5trit} is therefore quarantined off by default pending ternary-QAT weights.
+(2) \emph{Exact Physical Hardware Walls:} On 24~GB RTX~3090, physical OOM occurs cleanly at 3.25M (\texttt{SealKV-TQT}, 3.00M max pure VRAM) and $C=182$ ($C=181$ verified non-5-trit pure-VRAM ceiling at 4K/slot), while two-tier host-RAM paging serves 4.00M at 147.9~tok/s and 8.00M (KV pages in host RAM) at 119.9~tok/s. On 16~GB Mac Mini M4, native Metal \texttt{Splat-KV} extends pure-Metal zero-swap capacity to 1.00M filled tokens and 2.50M allocation ($>2.50\text{M}$ exceeds 12,124~MiB; $C=14$ crosses the zero-swap concurrency wall), and 120~GB/s unified bandwidth caps $T=256$ wide refactor at 88.62~tok/s ($\sim 71\%$ of M4's 125~tok/s prefill roofline).
+(3) \emph{Opt-In Trunk Overlay Tradeoff:} The \texttt{--trunk-overlay} thinking-control overlay cuts thinking tokens, but stock weights did better overall on our internal regression suites on M4 and RTX~3090, so the overlay remains strictly opt-in.
+(4) \emph{Blackwell Engine Integration Scope:} Fused hidden-projection kernels eliminated steady-state Blackwell Vision CUDA-graph recaptures (0 steady-state recaptures), and the repeat-stable deterministic arms decode at 571.0~tok/s (Base) while matching plain greedy decoding exactly (text-only; vision not yet re-run on that build), while integrating native \texttt{Splat-KV} inside the Blackwell server binary (beyond the 96.00M standalone synthetic attention kernel) remains an ongoing engineering milestone.
+(5) \emph{Turing 12~GB Ceiling:} On 125~W RTX~2060, 256K (250K live) is the verified safe ceiling after a host hypervisor crash interrupted 512K prefill.
 
 \paragraph{Conclusion.}
-Combining 2.125-bit \texttt{MIH1} weights, deferred-commit \texttt{SealKV B=64}, warp-0 \texttt{LSA-32 $\pm 1$} neighbor-page halos, analytical FP64 \texttt{--yarn auto}, and Copy-on-Write Tiered KV Paging (Ping-Pong Prefetch) transforms single 12--24~GB consumer GPUs and 16~GB Apple Silicon desktops into deterministic 1.25M--3.00M-context multimodal serving engines under strict power and zero-swap envelopes.
-Core codec and KV kernels are publicly released under Apache-2.0 at \url{https://github.com/MuThetaLabs/mih}.
+Unifying register-decoded 2.125-bit zero-LUT expert kernels, deferred-commit \texttt{SealKV}, warp-0 \texttt{LSA-32 $\pm 1$} halos, native CUDA \texttt{Splat-KV} with $4{,}883\times$ PCIe Gen4 DMA page routing, bit-exact \texttt{v4} cold prefill, wide Suffix-AIMD verification, and Copy-on-Write Tiered KV Paging turns single 12--24~GB consumer GPUs, 16~GB Apple Silicon desktops, and 96~GB Blackwell workstations into deterministic multi-million-token multimodal serving engines.
+Core codec kernels and mechanized Lean~4.36.0 proofs---including our standalone \texttt{Init}-only 90-theorem Apache-2.0 proof appendix (125 mutation refutations; \texttt{HaroTieredKv.lean} verifying two-tier page capacity, Native Vision BF16 reservation, and rollback-safe 64-token sealing)---are publicly available at \url{https://github.com/MuThetaLabs/mih}.
 
 \bibliographystyle{plain}
 \bibliography{references}
