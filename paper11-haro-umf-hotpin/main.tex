@@ -1,0 +1,301 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\emergencystretch=3em
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{ink}{HTML}{1F2933}
+\definecolor{muted}{HTML}{52606D}
+\definecolor{tealaccent}{HTML}{0F766E}
+\definecolor{ochre}{HTML}{B45309}
+\definecolor{alertred}{HTML}{B91C1C}
+\definecolor{sandbg}{HTML}{F8F6F2}
+\definecolor{panelborder}{HTML}{CBD2D9}
+\definecolor{softteal}{HTML}{E6F4F1}
+\definecolor{softochre}{HTML}{FEF3C7}
+\definecolor{softred}{HTML}{FEE2E2}
+
+\title{Eliminating PCIe Offload Bottlenecks on 80~W Consumer GPUs: Zero-LUT Trellis Compression, Zero-Copy Pinned Ring DMA, and Per-Expert Hot-Pinning}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Serving a 35B sparse Mixture-of-Experts (MoE) model with native BF16 vision inside a 16~GB, 80~W laptop GPU routinely collapses to PCIe transfer speeds whenever model weights exceed device memory.
+We present a three-layer serving stack inside Haro Engine that removes this cliff by combining: (1) zero-LUT in-register trellis compression (\texttt{Mih}) in both uniform six-bit and per-layer mixed precision formats, (2) a zero-copy double-buffered pinned DMA ring (\textsc{Haro-UMF~v2}) with monotonic fencing and Shadow-LRU thrash suppression, and (3) per-expert hot-VRAM pinning with hardware L2 residency and auto-transitioning long-context paging.
+On an 80~W RTX~4090 Laptop GPU with BF16 vision resident and zero OS swap-outs, replacing whole-layer offload with our three-layer stack lifts sustained six-bit coding decode from 68.0 to 234.7~tok/s (3.45$\times$) by keeping 99.6\% of routed expert accesses in VRAM and skipping 3.04~TB of PCIe traffic.
+A per-layer mixed-precision layout keeps all 40 layers resident for 248.9~tok/s coding and 173.8~tok/s at 100.6K context, while a unified single live server integrates a 1M-row host-RAM Engram filter and conditional CUDA graph loop to transition from 64K to 512K tokens at 80.75~tok/s without restarts.
+Full multi-dataset public accuracy retention suites remain queued for matched-BF16 evaluation.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Running frontier-class sparse Mixture-of-Experts (MoE) models locally on a 16~GB laptop GPU presents a severe memory-hierarchy mismatch.
+Once runtime buffers, a speculative drafter, and an unquantized BF16 vision encoder claim device memory, roughly 10 to 12~GiB remain for routed expert weights and key-value (KV) caches.
+Standard inference engines resolve this deficit with whole-layer PCIe offloading: whenever a layer falls short of contiguous VRAM, all 256 experts in that layer migrate to host RAM and stream across PCIe~Gen4 on every generated token.
+Because sparse routing activates only a small subset of experts per token, whole-layer eviction wastes the vast majority of transferred bytes and traps an 80~W GPU near memory-link latency rather than compute throughput.
+
+We show that removing the offload cliff requires solving three coupled layers simultaneously rather than tuning any single mechanism in isolation:
+\begin{itemize}
+  \item \textbf{Zero-LUT In-Register Trellis Compression (Section~\ref{sec:arch-mih}).} We pack Qwen4-35B-A3B experts using zero-LUT trellis quantization (\texttt{Mih}) in both uniform six-bit (\texttt{kv6\_ldlq}) and per-layer sensitivity-weighted mixed precision (\texttt{Mixed-K15}), decoding directly inside GPU registers with zero shared-memory lookup tables and zero register spills across all compiled kernels.
+  \item \textbf{Zero-Copy Pinned Ring DMA and Shadow-LRU Heat (Section~\ref{sec:arch-umf}).} We introduce \textsc{Haro-UMF~v2}, a 64-byte-aligned double-buffered pinned host ring driven by a dedicated non-blocking CUDA transfer stream, protected by monotonic generation/epoch/CRC32 fences against ABA reuse and torn reads, and coupled with hysteresis-gated Shadow-LRU promotion that suppresses cold-expert thrashing.
+  \item \textbf{Per-Expert Hot-Pinning and Unified Long-Context Paging (Section~\ref{sec:arch-hotpin}).} Replacing coarse whole-layer residency with per-expert slot pinning keeps hot routed experts across all 40 layers in VRAM, leaving only the cold tail on \textsc{Haro-UMF~v2}. Paired with auto-transitioning KV paging (\texttt{full\_index} to \texttt{splat\_tree\_q4}), a single server stretches continuously from short coding prompts to 512K context while keeping BF16 vision resident.
+  \item \textbf{Headroom Limits and Queued Quality Audits (Sections~\ref{sec:eval} and~\ref{sec:limits}).} We report the complete single-device progression under a strict 80.000~W enforced power cap, disclose the hardcoded hot-pin slab reserve that blocks 64K KV growth at 224 slots per layer, and separate measured throughput and parity receipts from queued full-dataset public accuracy evaluations.
+\end{itemize}
+
+% ==============================================================================
+\section{Three-Layer Serving Architecture}
+\label{sec:arch}
+% ==============================================================================
+
+Figure~\ref{fig:three-layer-arch} illustrates the data path from host DRAM and quantized expert storage through \textsc{Haro-UMF~v2} into per-expert VRAM slots and in-register trellis decode.
+Every layer preserves an explicit default-OFF parity path so enabling or disabling any single subsystem yields bit-exact agreement on greedy verification sequences.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\sffamily\footnotesize,
+  box/.style={draw=panelborder, rounded corners=3pt, line width=0.8pt, align=center, inner sep=6pt},
+  arr/.style={-{Stealth[length=5pt]}, line width=0.9pt, color=ink}
+]
+  \node[box, fill=sandbg, minimum width=3.1cm, minimum height=1.25cm] (host) {
+    \textbf{Cold Expert Tail}\\
+    Host DRAM (Pinned)\\
+    \texttt{Mih} Packed Weights
+  };
+  \node[box, fill=softochre, draw=ochre, minimum width=3.4cm, minimum height=1.25cm, right=0.8cm of host] (umf) {
+    Haro-UMF v2\\
+    64~B Double-Buffered Ring\\
+    Epoch + Gen + CRC32 Fence
+  };
+  \node[box, fill=softteal, draw=tealaccent, minimum width=3.6cm, minimum height=1.25cm, right=0.8cm of umf] (hotpin) {
+    Hot-Pin Slots\\
+    211--224 / 256 Exp. per Layer\\
+    44~MiB L2 Persist + KV Pager
+  };
+  \node[box, fill=softteal, draw=tealaccent, minimum width=11.7cm, minimum height=0.85cm, below=0.55cm of umf] (mih) {
+    Zero-LUT In-Register Trellis Decode (\texttt{Mih})\\
+    Uniform \texttt{kv6\_ldlq} (11.72~GiB) or \texttt{Mixed-K15} (8.67~GiB) $\cdot$ Zero LUTs $\cdot$ 3,831 Zero-Spill \texttt{sm\_89} Functions
+  };
+  \node[box, fill=sandbg, minimum width=3.1cm, minimum height=0.7cm, below=0.45cm of mih, xshift=-4.0cm] (vis) {
+    BF16 Vision Resident
+  };
+  \node[box, fill=sandbg, minimum width=3.3cm, minimum height=0.7cm, below=0.45cm of mih] (lru) {
+    Shadow-LRU Heat Gate
+  };
+  \node[box, fill=sandbg, minimum width=3.3cm, minimum height=0.7cm, below=0.45cm of mih, xshift=4.0cm] (kv) {
+    64K$\rightarrow$512K KV Transition
+  };
+
+  \draw[arr] (host) -- node[above, font=\sffamily\scriptsize, color=muted]{PCIe Gen4} (umf);
+  \draw[arr] (umf) -- node[above, font=\sffamily\scriptsize, color=muted]{Async DMA} (hotpin);
+  \draw[arr, color=tealaccent] (hotpin.south) |- (mih.east);
+  \draw[arr, color=ochre, dashed] (lru.north) -- (mih.south);
+  \draw[arr, color=muted, dashed] (vis.north) -- (mih.south -| vis.north);
+  \draw[arr, color=muted, dashed] (kv.north) -- (mih.south -| kv.north);
+\end{tikzpicture}
+\caption{Three-layer consumer-GPU serving stack inside Haro Engine. Zero-LUT trellis compression (\texttt{Mih}) shrinks the working set and eliminates register spills, \textsc{Haro-UMF~v2} streams only cold misses over fenced double-buffered DMA, and per-expert hot-pinning retains frequently routed experts across all 40 layers alongside untouched BF16 vision and adaptive long-context KV paging.}
+\label{fig:three-layer-arch}
+\end{figure}
+
+\subsection{Layer 1: Zero-LUT Trellis Compression (\texttt{Mih})}
+\label{sec:arch-mih}
+
+Our compression layer packs routed MoE expert tensors into a register-decoded trellis representation without lookup tables or entropy-coding serial dependencies.
+Two production layouts target 16~GB devices with BF16 vision resident:
+\begin{itemize}
+  \item \emph{Uniform six-bit (\texttt{kv6\_ldlq}, 11.72~GiB).} Retains high signal fidelity across all 40 layers at $2.909\times$ wire compression relative to 16-bit weights. Under whole-layer eviction, only 28 of 40 layers fit in VRAM alongside BF16 vision and drafter buffers.
+  \item \emph{Per-layer mixed precision (\texttt{Mixed-K15}, 8.67~GiB).} A compact 45-line loader extension assigns 15 sensitivity-ranked layers to \texttt{kv5\_ldlq} and the remaining 25 layers to four-bit trellis coding, shrinking base expert storage by 3.05~GiB so all 40 layers stay permanently VRAM-resident with zero CUDA kernel edits.
+\end{itemize}
+Compiling the \texttt{sm\_89} binary with all v1.2 kernel macros active produces 3,831 functions with zero register spills and 438 emitted \texttt{LOP3.LUT} instructions, avoiding local-memory traffic on hot decode paths.
+
+\subsection{Layer 2: Haro-UMF~v2 Zero-Copy Pinned Ring DMA and Shadow-LRU Heat}
+\label{sec:arch-umf}
+
+When expert accesses miss VRAM, naive synchronous copies serialize compute and PCIe transfers while risking torn reads or stale-slot reuse.
+\textsc{Haro-UMF~v2} introduces three safeguards:
+\begin{enumerate}
+  \item \emph{Double-buffered 64-byte-aligned pinned staging.} A dedicated non-blocking CUDA transfer stream overlaps layer-$L{+}1$ expert lookahead prefetch with layer-$L$ compute inside a fixed-size pinned ring.
+  \item \textbf{Monotonic fence and integrity protocol.} Every descriptor tracks a tuple $(\text{epoch}, \text{gen\_seq}, \text{fence\_released})$ plus optional CRC32 validation, preventing ABA slot collisions and dual-dirty split-brain ownership across VRAM, host DRAM, and NVMe tiers.
+  \item \textbf{Shadow-LRU hysteresis gate.} A compact metadata tracker (73,280--74,560 bytes, well below a 155,776-byte cap) tracks sliding-window expert reuse and suppresses one-off spikes from evicting hot experts, cutting cache thrashing without dedicating weight VRAM.
+\end{enumerate}
+
+\subsection{Layer 3: Per-Expert Hot-Pinning, L2 Residency, and Unbound KV Paging}
+\label{sec:arch-hotpin}
+
+Whole-layer offloading evicts all 256 experts in a layer even when a handful dominate routing traffic.
+Per-expert hot-pinning replaces layer-granularity residency with a flat slot pool spanning all 40 layers.
+At 224 pinned slots per layer (8,960 of 10,240 experts in VRAM), only the coldest 32 experts per layer remain on host DRAM behind \textsc{Haro-UMF~v2}.
+A 44~MiB hardware L2 persistence window protects hot metadata and active KV indices during streaming reads.
+For long prompts, the server operates with auto-growing KV paging enabled, serving exact \texttt{full\_index} attention up to 262,144 tokens and transitioning automatically in-process to \texttt{splat\_tree\_q4} past that threshold without restarting or dropping the resident BF16 vision tower.
+
+% ==============================================================================
+\section{Empirical Evaluation on an 80~W Laptop RTX~4090}
+\label{sec:eval}
+% ==============================================================================
+
+All live serving measurements run on a single 16~GB RTX~4090 Laptop GPU (\texttt{sm\_89}) under an exact 80.000~W enforced power cap verified by 1~Hz NVML logging, with untouched BF16 vision weights resident (\texttt{f16\_downconv=0}, \texttt{recaptures=0}), zero WDDM warnings, zero OS swap-out pages, and a 131,072-token default output cap.
+Every comparative run uses strictly disjoint prompts, natural-EOS completion checks, and repeat-1 greedy parity verification (512/512 exact token matches, zero diffs) against its unmodified frozen parent binary.
+
+\subsection{Three-Layer Speed Progression}
+\label{sec:eval-progression}
+
+Figure~\ref{fig:speed-progression} and Table~\ref{tab:laptop-progression} chart the full progression from standard whole-layer offload to per-expert hot-pinning and full 40/40-layer mixed-precision residency on the same 80~W device.
+
+\begin{figure}[t]
+\centering
+\begin{fittable}
+\begin{tikzpicture}[
+  font=\sffamily\footnotesize,
+  xscale=0.039,
+  yscale=0.58
+]
+  \draw[color=panelborder, line width=0.6pt] (0,0) -- (265,0);
+  \foreach \x in {0,50,100,150,200,250} {
+    \draw[color=panelborder!60, densely dashed] (\x,0) -- (\x,5.2);
+    \node[below, font=\sffamily\scriptsize, color=muted] at (\x,0) {\x};
+  }
+  \node[below=13pt, font=\sffamily\footnotesize, color=ink] at (130,0) {Sustained loop-free coding decode (tok/s, 80.000~W exact, BF16 vision ON)};
+
+  \fill[softred, draw=alertred, line width=0.7pt] (0,4.1) rectangle (68.00,4.8);
+  \node[left, align=right, font=\sffamily\scriptsize, color=ink] at (-2,4.45) {Whole-layer offload (\texttt{kv6})};
+  \node[right, font=\sffamily\scriptsize, color=alertred] at (70.0,4.45) {68.0 tok/s (1.00$\times$)};
+
+  \fill[softochre, draw=ochre, line width=0.7pt] (0,3.1) rectangle (76.73,3.8);
+  \node[left, align=right, font=\sffamily\scriptsize, color=ink] at (-2,3.45) {+ UMF~v2 + Shadow-LRU};
+  \node[right, font=\sffamily\scriptsize, color=ochre] at (78.7,3.45) {76.7 tok/s (+12.8\%)};
+
+  \fill[softteal, draw=tealaccent, line width=0.7pt] (0,2.1) rectangle (195.99,2.8);
+  \node[left, align=right, font=\sffamily\scriptsize, color=ink] at (-2,2.45) {+ Hot-Pin 224/256 (warm)};
+  \node[right, font=\sffamily\scriptsize, color=tealaccent] at (198.0,2.45) {196.0 tok/s (2.88$\times$)};
+
+  \fill[tealaccent, draw=ink, line width=0.7pt] (0,1.1) rectangle (234.74,1.8);
+  \node[left, align=right, font=\sffamily\scriptsize, color=ink] at (-2,1.45) {+ Hot-Pin 224/256 (cold)};
+  \node[right, font=\sffamily\scriptsize, color=ink] at (236.7,1.45) {234.7 tok/s (3.45$\times$)};
+
+  \fill[ochre!85, draw=ink, line width=0.7pt] (0,0.1) rectangle (248.93,0.8);
+  \node[left, align=right, font=\sffamily\scriptsize, color=ink] at (-2,0.45) {\texttt{Mixed-K15} 40/40 VRAM};
+  \node[right, font=\sffamily\scriptsize, color=ink] at (250.9,0.45) {248.9 tok/s (4.11$\times$ vs spill)};
+\end{tikzpicture}
+\end{fittable}
+\caption{Sustained coding decode progression on one 16~GB RTX~4090 Laptop GPU (80.000~W exact cap, BF16 vision resident, zero OS swap-outs). Adding \textsc{Haro-UMF~v2} with Shadow-LRU lifts whole-layer \texttt{kv6\_ldlq} offload by 12.8\%; switching to per-expert hot-pinning (224/256 slots per layer) jumps sustained throughput to 196.0~tok/s warm and 234.7~tok/s cold thermal (3.45$\times$); per-layer \texttt{Mixed-K15} retains all 40 layers in VRAM for 248.9~tok/s (4.11$\times$ over uniform \texttt{kv5} PCIe spill at 60.63~tok/s).}
+\label{fig:speed-progression}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\begin{fittable}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Configuration (80.000~W, BF16 Vision ON) & VRAM Layout & Decode (tok/s) & Warm T2 & VRAM Hit & PCIe Saved & Peak VRAM \\
+\midrule
+Whole-layer offload (\texttt{kv6\_ldlq}, OFF) & 28/40 layers & 68.00 & 492.7~ms & --- & --- & 14.38~GiB \\
+\textsc{Haro-UMF~v2} + Lookahead + Shadow-LRU & 28/40 layers & 76.73 & 479.8~ms & 59.5\% & 544.0~GB & 14.90~GiB \\
+Hot-Pin 224/256 + \textsc{UMF~v2} (warm) & 8,960/10,240 exp. & 195.99 & 208.2~ms & 99.56\% & 3.04~TB & 15.55~GiB \\
+Hot-Pin 224/256 + \textsc{UMF~v2} (cold thermal) & 8,960/10,240 exp. & \textbf{234.74} & \textbf{167.7~ms} & \textbf{99.56\%} & \textbf{3.04~TB} & 15.60~GiB \\
+Hot-Pin 211/256 + 44~MiB L2 persist & 8,440/10,240 exp. & 208.64 & --- & 97.21\% & 241.2~GB & 15.53~GiB \\
+\texttt{Mixed-K15} (15 \texttt{kv5} + 25 \texttt{kv4}) & 40/40 layers & \textbf{248.93} & --- & 100.0\% & 0~offload & 15.16~GiB \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\caption{Audited live 80.000~W RTX~4090 Laptop measurements with native BF16 vision resident, zero WDDM warnings, and zero OS swap-out pages. All UMF~v2 and Hot-Pin arms record zero DMA faults, zero RW hazards, zero fence violations, and zero torn reads. Warm turn-2 (T2) latencies correspond to sustained single-prompt coding sessions.}
+\label{tab:laptop-progression}
+\end{table}
+
+\textsc{Haro-UMF~v2} with Shadow-LRU and layer-$L{+}1$ lookahead alone eliminates 544.0~GB of PCIe traffic on 12 cold layers (59.5\% heat hit rate, 21.5\% lookahead hit rate), raising six-bit decode by 12.84\% to 76.73~tok/s with zero faults, zero read-write hazards, and zero torn DMA reads while adding zero drag on 40/40-VRAM \texttt{Mixed-K15} (248.35 vs 248.93~tok/s, $-0.23\%$).
+Switching residency granularity from layers to individual experts produces the decisive step change: pinning 224 of 256 experts per layer across all 40 layers achieves 82.57\% static hits and 16.99\% LRU hits (99.56\% combined VRAM residency), transferring only 17.3~GB across PCIe while skipping 3,036.5~GB (3.04~TB).
+Sustained decode jumps to 195.99~tok/s warm ($2.88\times$ over 68.00~tok/s) and 234.74~tok/s under cold thermal headroom ($3.45\times$, 30.80~s sustained, max 58.0$^\circ$C, 167.74~ms warm T2).
+
+\subsection{Unified Single-Server Long-Context Scaling}
+\label{sec:eval-longctx}
+
+Table~\ref{tab:longctx} summarizes sustained long-context serving under the same 80.000~W cap with BF16 vision resident.
+On \texttt{Mixed-K15}, a 100.6K prompt sustains 173.79~tok/s loop-free decode (183.6~tok/s on turn 2, 15.001~GiB peak VRAM, zero swaps), exceeding our prior 64K four-bit throughput by 10.45\%.
+Under unified unbound KV paging on full 11.72~GiB \texttt{kv6\_ldlq}, a single live server without restarts runs 0K coding (157.61~tok/s after disabling a 0.61\%-hit naive lookahead, $+$18.45\% over the lookahead-enabled build), passes native BF16 vision checks, executes 64K tokens in \texttt{full\_index} mode at 67.71--69.21~tok/s with zero KV-growth blocks (198/256 slots, 1,220.5~MiB free post-boot, 98.81\% VRAM hit), crosses the 262,144-token threshold automatically into \texttt{splat\_tree\_q4}, and sustains 71.84--80.75~tok/s at 512K tokens inside 15.18~GiB peak VRAM with zero WDDM warnings and zero OS swap-out pages.
+In the same engine binary, we verify in-engine CUDA~13.0 conditional graph loops (\texttt{cudaGraphCondTypeWhile}, 899 launches, zero host fallbacks) alongside a live 1M-entry INT8 host-RAM Engram lookup table (62.94~MiB host RAM, zero bytes of GPU weight VRAM) guarded by a 2.0~MiB \texttt{LOP3.LUT} Bloom filter that rejects 2,940 of 2,999 queries (98.03\% read cut) with bit-exact 512/512 identity when gated to zero.
+
+\begin{table}[t]
+\centering
+\small
+\begin{fittable}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Long-Context Workload (80.000~W, BF16 Vision ON) & KV Mode & Decode (tok/s) & Peak VRAM & OS Swap / WDDM \\
+\midrule
+\texttt{Mixed-K15} 100.6K sustained (36.55~s) & \texttt{tqt\_kv4} & \textbf{173.79} & 15.00~GiB & 0 / 0 \\
+\texttt{kv6\_ldlq} Unbound 64K (single server) & \texttt{full\_index} & 69.21 & $\le$15.49~GiB & 0 / 0 \\
+\texttt{kv6\_ldlq} Unbound 512K (auto-transition) & \texttt{splat\_tree\_q4} & 77.29 & 15.49~GiB & 0 / 0 \\
+\texttt{kv6\_ldlq} + FP8 \texttt{lm\_head} 64K $\rightarrow$ 512K & auto-transition & 67.71 $\rightarrow$ 71.84 & $\le$15.5~GiB & 0 / 0 \\
+Unified 198-slot + Bloom/Engram + CondGraph (64K $\rightarrow$ 512K) & \texttt{splat\_tree\_q4} & \textbf{68.09 $\rightarrow$ 80.75} & \textbf{15.18~GiB} & 0 / 0 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\caption{Sustained long-context serving on one 16~GB RTX~4090 Laptop GPU (80.000~W exact cap, zero restarts across unbound transitions, BF16 vision resident). Cold context pages exceeding VRAM reside in host RAM without OS swap-outs.}
+\label{tab:longctx}
+\end{table}
+
+\subsection{Public Accuracy Retention (Queued Evaluation)}
+\label{sec:eval-quality}
+
+This paper documents throughput, VRAM residency, PCIe transfer savings, thermal compliance, and greedy 512/512 parity receipts only.
+Matched-BF16 full-dataset public accuracy evaluations across \textsc{MATH-500}, \textsc{LiveCodeBench}, \textsc{MMLU-Pro}, \textsc{GPQA Diamond}, and \textsc{MMMU} for both \texttt{kv6\_ldlq} hot-pinning and \texttt{Mixed-K15} are queued as the next validation stage before issuing public quality-retention claims.
+No internal recall or proprietary task scores are reported as public accuracy evidence.
+
+% ==============================================================================
+\section{Limitations and Open Engineering Boundaries}
+\label{sec:limits}
+% ==============================================================================
+
+\begin{itemize}
+  \item \emph{Hot-pin slab reserve blocking 64K KV growth.} At 224/256 slots per layer on 11.72~GiB \texttt{kv6\_ldlq}, post-boot free VRAM drops to 57--108~MiB because the hot-pin slab enforces a hardcoded 1,536~MiB reserve. Consequently, 64K \texttt{full\_index} KV growth fails cleanly on the 224-slot hot-pin server; shrinking the slot budget or pairing an FP8 \texttt{lm\_head} ($-$485~MiB VRAM) resolves this headroom wall and is integrated in ongoing follow-up work.
+  \item \textbf{Thermal sensitivity across burst windows.} The 234.74~tok/s cold-thermal measurement reflects a 30.80~s sustained window peaking at 58.0$^\circ$C; under continuous back-to-back thermal load, sustained speed settles at 195.99~tok/s (still $2.88\times$ above whole-layer offload).
+  \item \textbf{Single-device scope and host-RAM paging disclosure.} All throughput results target a single 80.000~W RTX~4090 Laptop GPU with Qwen4-35B-A3B. Unbound 512K sessions store cold context pages in host RAM rather than pure VRAM; zero OS swap-outs confirm no disk thrashing occurred during testing.
+\end{itemize}
+
+% ==============================================================================
+\section{Related Work and Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Prior systems address individual pieces of consumer-GPU serving: \textsc{vLLM} and PagedAttention~\cite{kwon2023vllm} eliminate KV fragmentation, FlashAttention~\cite{dao2022flashattention} reduces attention HBM traffic, and trellis quantization methods such as QTIP~\cite{tseng2024qtip} improve weight density.
+Our results demonstrate that on power-capped 16~GB laptop GPUs, eliminating the PCIe offload cliff requires co-designing zero-LUT in-register compression (\texttt{Mih}), fenced asynchronous ring DMA with thrash suppression (\textsc{Haro-UMF~v2}), and per-expert hot-VRAM pinning.
+Together, these three layers turn a 68.0~tok/s offloaded 35B MoE model with intact BF16 vision into a 234.7~tok/s hot-pinned or 248.9~tok/s fully resident workstation engine inside an 80~W thermal envelope.
+
+\begin{thebibliography}{9}
+\bibitem{kwon2023vllm}
+W.~Kwon, Z.~Li, S.~Zhuang, Y.~Sheng, L.~Zheng, C.~H. Yu, J.~E. Gonzalez, H.~Zhang, and I.~Stoica.
+\newblock Efficient memory management for large language model serving with PagedAttention.
+\newblock In \emph{Proc.\ ACM SOSP}, 2023.
+
+\bibitem{dao2022flashattention}
+T.~Dao, D.~Y. Fu, S.~Ermon, A.~Rudra, and C.~R\'{e}.
+\newblock FlashAttention: Fast and memory-efficient exact attention with IO-awareness.
+\newblock In \emph{Proc.\ NeurIPS}, 2022.
+
+\bibitem{tseng2024qtip}
+A.~Tseng, Q.~Sun, D.~Hou, and C.~De~Sa.
+\newblock QTIP: Quantization with trellises and incoherence processing.
+\newblock In \emph{Proc.\ NeurIPS}, 2024.
+\end{thebibliography}
+
+\end{document}

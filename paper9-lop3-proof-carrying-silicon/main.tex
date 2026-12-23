@@ -198,7 +198,7 @@ Four-Vendor Equivalence & 15 & 10 & 100\% & 9 canonical opcodes bit-exact: PTX, 
 \end{fittable}
 \end{table}
 
-\paragraph{Honest Declaration Breakdown and TCB Boundary.}
+\paragraph{Declaration Breakdown and TCB Boundary.}
 Table~\ref{tab:lean_ledger} reports 216 total Lean declarations across eight suites (128 positive, 88 inverted negative checks).
 We explicitly note that this aggregate count combines substantive structural and algebraic proofs---such as structural induction over the contract IR (\texttt{compileAt\_sound}), the \texttt{0xC5} and \texttt{0xEB} dominance inequalities (\texttt{superScoreUpper\_ge\_leafScore}, \texttt{score\_sticky\_ge\_score\_raw}), dead-zone jitter immunity (\texttt{dead\_zone\_zero\_flips\_on\_jitter\_trace}), 5-lane \texttt{0xD2} bijectivity, copy-on-write (CoW) branch isolation, and non-interference across fused stages---with simpler definitional and boundary sanity checks (including \texttt{rfl} equalities between identical model evaluators, model-level zero-VRAM field declarations, and concrete arithmetic bounds such as $\neg(257 \le 256)$).
 Equally importantly, our prototype is \emph{not} a CompCert-style extracted verified compiler~\cite{leroy2009compcert} or a Necula load-time proof-carrying-code verifier~\cite{necula1997pcc}: three components remain inside the unverified TCB, namely (1) correspondence between our Lean ISA models and vendor hardware manuals, (2) our hand-written Python multi-target emitter and hand-written C++/CUDA/Metal kernels inside Haro Engine, and (3) vendor compiler toolchains (\texttt{nvcc}, Metal, \texttt{clang++}, and FPGA synthesis tools).

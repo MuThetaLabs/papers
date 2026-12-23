@@ -249,16 +249,16 @@ Arm (Dual-Tap Closed-Loop) & $\tau@K=8$ & $\tau@K=12$ & Top-1 \% & Step-0 Logit 
 \end{fittable}
 \end{table}
 
-\paragraph{Honest Closed-Loop Boundary: Multi-Tap KV-Propagating Control (A100-40GB, 859.94~s, $N=11{,}881$ Full-Rank Shaft).}
+\paragraph{Closed-Loop Boundary: Multi-Tap KV-Propagating Control (A100-40GB, 859.94~s, $N=11{,}881$ Full-Rank Shaft).}
 To test whether extending closed-loop Stiefel feedback from a single output tap (\texttt{L27}) into a deeper 3-layer KV-propagating mid-stack injection (\texttt{S14+S21+S27}, per-tap reverse cosines 0.97019, 0.93743, and 0.84122; maximum orthogonality error $\approx 3.66\times 10^{-15}$) further lifts an already high-agreement same-family drafter, we evaluate full end-to-end 24-task generation at $K=8$ and $K=12$ (Table~\ref{tab:closed_loop_kv_control}):
 \begin{itemize}
  \item \emph{24/24 Bit-Exact Parity, No Observed Deadlocks, and $+1.9202\;\tau$ Matched-Gain Separation:} Every closed-loop arm completed all 24 tested trials with 24/24 bit-exact parity and no deadlocks. At matched gain $\alpha=0.25$ and $K=12$, \texttt{K12\_MidStack\_RevGear\_a025} ($\tau = 8.9925$, $1{,}341/134 = 10.007$ tok/verify, 134 passes) outperformed \texttt{K12\_ShuffledControl\_a025} ($\tau = 7.0723$, 166 passes, 107.58~s) by $+1.9202\;\tau$ (the cross-gain comparison from $\alpha=0.15$ at 9.0677 to $\alpha=0.25$ shuffled is $+1.9954\;\tau$), confirming strong directional alignment across the three mid-stack layers.
- \item \textbf{Honest Negative Boundary:} Against an already-aligned frozen same-family drafter whose uncoupled baseline sits high at $\tau = 9.3077$ (10.315 tok/verify, 130 passes, 86.61~s), static zero-training residual addition gently perturbs the mid-stack KV manifold---$-0.2400\;\tau$ at $\alpha=0.15$ (9.0677), $-0.3152\;\tau$ at $\alpha=0.25$ (8.9925), and $-0.7434\;\tau$ at $\alpha=0.40$ (8.5643; $K=8$ $7.0663 \to 6.9231$). Contrasted with single-tap \texttt{L27} (which lifted a lower uncoupled baseline $8.2667 \to 9.2333$), this motivates testing a learned synchronizer clutch in Section~\ref{sec:clutch_closure}.
+ \item \textbf{Negative Boundary:} Against an already-aligned frozen same-family drafter whose uncoupled baseline sits high at $\tau = 9.3077$ (10.315 tok/verify, 130 passes, 86.61~s), static zero-training residual addition gently perturbs the mid-stack KV manifold---$-0.2400\;\tau$ at $\alpha=0.15$ (9.0677), $-0.3152\;\tau$ at $\alpha=0.25$ (8.9925), and $-0.7434\;\tau$ at $\alpha=0.40$ (8.5643; $K=8$ $7.0663 \to 6.9231$). Contrasted with single-tap \texttt{L27} (which lifted a lower uncoupled baseline $8.2667 \to 9.2333$), this motivates testing a learned synchronizer clutch in Section~\ref{sec:clutch_closure}.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{Honest closed-loop multi-tap KV-propagating causal control (A100-40GB, 859.94~s, $N=11{,}881$ full-rank 3-layer \texttt{S14+S21+S27} Stiefel shaft; per-tap reverse cosines 0.97019, 0.93743, 0.84122; max $\text{ortho\_err}\approx 3.66\times 10^{-15}$). Completes all 24 observed trials with 24/24 bit-exact parity, no deadlocks, and $+1.9202\;\tau$ matched-gain separation at $\alpha=0.25$ vs.\ shuffled, while static residual addition perturbs an already-aligned frozen drafter ($-0.2400\;\tau$ vs.\ 9.3077 uncoupled).}
+\caption{Closed-loop multi-tap KV-propagating causal control (A100-40GB, 859.94~s, $N=11{,}881$ full-rank 3-layer \texttt{S14+S21+S27} Stiefel shaft; per-tap reverse cosines 0.97019, 0.93743, 0.84122; max $\text{ortho\_err}\approx 3.66\times 10^{-15}$). Completes all 24 observed trials with 24/24 bit-exact parity, no deadlocks, and $+1.9202\;\tau$ matched-gain separation at $\alpha=0.25$ vs.\ shuffled, while static residual addition perturbs an already-aligned frozen drafter ($-0.2400\;\tau$ vs.\ 9.3077 uncoupled).}
 \label{tab:closed_loop_kv_control}
 \small
 \begin{fittable}
@@ -319,7 +319,7 @@ Directly testing the spherical retraction hypothesis on the exact same 5-stage f
  \item \emph{Validation Sweep Without Collapse ($n=16$):} Across all six gains $\alpha = 0.35 \to 1.35$, both Linear and Spherical transfer hold validation tag compliance flat at 75.0\% (12/16) with zero over-steering collapse, while Spherical beats Linear on validation NLL for every $\alpha \ge 0.75$ (0.4791 vs.\ 0.4977 at $\alpha=1.35$).
  \item \emph{Held-Out Big NLL Beats \texttt{Small\_With\_Gear} ($n=40$, $\alpha=1.35$):} \texttt{Big\_ZeroShot\_Spherical} lowers frozen 8B held-out NLL by $-0.2818$ ($0.7743 \to 0.4925$), outperforming both Linear (0.5049, $-0.2694$) and the trained source model \texttt{Small\_With\_Gear} (0.5531) with zero Big gradients.
  \item \emph{Sharp $+35.0\text{ pp}$ Causal Tag Gap \& $+0.2703$ Causal NLL Gap:} At $\alpha=1.35$, \texttt{Big\_ZeroShot\_Spherical} scored 19/40 tags (47.5\%, tying untreated \texttt{Big\_Base\_Unadapted} at 19/40, both with 1/40 exact match) and exceeded \texttt{Big\_ShuffledShaft\_Control} (5/40 = 12.5\%, NLL 0.7628) by $+35.0\text{ pp}$ on tags and $+0.2703$ on NLL ($0.7628 - 0.4925$) while eliminating linear over-steering.
- \item \textbf{Honest Base-Rate Boundary:} Because the prompted format tag already carried a 47.5\% (19/40) unadapted \texttt{Big\_Base} rate ($+0.0\text{ pp}$ spherical / $+2.5\text{ pp}$ linear over unadapted Big), we next test a strictly unhinted zero-baseline (\texttt{Base = 0\%}) novel protocol.
+ \item \textbf{Base-Rate Boundary:} Because the prompted format tag already carried a 47.5\% (19/40) unadapted \texttt{Big\_Base} rate ($+0.0\text{ pp}$ spherical / $+2.5\text{ pp}$ linear over unadapted Big), we next test a strictly unhinted zero-baseline (\texttt{Base = 0\%}) novel protocol.
 \end{itemize}
 
 \begin{table}[t]
@@ -351,7 +351,7 @@ Directly addressing the prompted 47.5\% base-rate boundary, we define a strictly
 \begin{itemize}
  \item \emph{$3.75\times$ Zero-Shot Perplexity Reduction With Zero Big Fine-Tuning:} Training a 5-layer gear strictly on \texttt{Qwen3-1.7B} (lifting Small from $0.0\% \to 60.0\%$ tags and cutting Small NLL $4.3687 \to 0.4021$) and transporting it zero-shot onto frozen \texttt{Qwen3-8B} through the 5-stage full-rank Stiefel shaft cuts held-out Big NLL by $-1.3207$ ($3.3359 \to \mathbf{2.0152}$, a $3.75\times$ perplexity drop; Spherical $2.0334 = 3.68\times$) with \textbf{zero Big gradients}.
  \item \emph{Massive $+1.2983$ Causal NLL Gap vs.\ Shuffled Shaft:} Under identical $\alpha=1.85$ magnitude, \texttt{Big\_ShuffledShaft\_Control} stalls at 3.3135 NLL (virtually unchanged from 3.3359 baseline), confirming a $+1.2983$ causal NLL separation purely from exact Platonic alignment.
- \item \emph{Honest Sparse-5-Layer Free-Generation Boundary:} At $\alpha=1.85$ on the unhinted task, the $3.75\times$ perplexity reduction coexisted with 0/40 (0.0\%) greedy free-generation tag emission; no minimum required cross-layer actuation depth follows from this single sweep.
+ \item \emph{Sparse-5-Layer Free-Generation Boundary:} At $\alpha=1.85$ on the unhinted task, the $3.75\times$ perplexity reduction coexisted with 0/40 (0.0\%) greedy free-generation tag emission; no minimum required cross-layer actuation depth follows from this single sweep.
 \end{itemize}
 
 \begin{table}[t]
@@ -508,11 +508,11 @@ However, once the chimera feeds its own generated tokens back through a prompt-o
 Directly testing this exposure-bias diagnosis by fitting the closed-form shaft over combined prompt + completion trajectories (15,287 tokens, A100-40GB, 1,102.77~s, zero backpropagation) with linear (\texttt{CompLin}) and RMS-norm-stabilized (\texttt{CompNorm}) handoffs cures the collapse (Table~\ref{tab:chimera_completion_norm}):
 without a single gradient step, at 50\% skip linear completion fitting (\texttt{Half18L\_CompLin}) reached 11/40 (27.5\%) Pass@1 and 49.7\% sequence overlap (60.0\% 1st-token match), while normalized fitting (\texttt{Half18L\_CompNorm}) reached 12/40 (30.0\%) Pass@1 and 36.2\% overlap (versus 0/40 for \texttt{ShuffledShaft\_Control\_18L}).
 The 72.5\% 1st-token match belongs to linear 25\% skip (\texttt{Early9L\_CompLin}, 12/40, 31.4\% overlap) and linear 75\% skip (\texttt{Deep27L\_CompLin}, 12/40, 14.1\% overlap); RMS-norm clamping boosts deep overlap (\texttt{Deep27L\_CompNorm} $14.1\% \to 34.5\%$, 12/40) yet over-clamps shallow layers (\texttt{Early9L\_CompNorm} 0/40).
-Honestly noting that 12/40 (30.0\%) still trails \texttt{Exact\_Big\_8B\_Ceiling} (15/40 = 37.5\%) by $-7.5\text{ pp}$ confirms that exact quality parity favors pairing the shaft with lossless speculative verification.
+Noting that 12/40 (30.0\%) still trails \texttt{Exact\_Big\_8B\_Ceiling} (15/40 = 37.5\%) by $-7.5\text{ pp}$ confirms that exact quality parity favors pairing the shaft with lossless speculative verification.
 
 \begin{table}[t]
 \centering
-\caption{Honest autoregressive negative control (A100-40GB, 556.44~s, 40-task end-to-end 48-token rollouts, 11,881 prompt shaft tokens, zero backprop). Prompt-only Ridge delivers 75.0\% 1st-token exact match with Big ($2.5\times$ Small Alone) yet collapses to 0.0\% Pass@1 under unconstrained multi-step rollout due to exposure-bias drift.}
+\caption{Autoregressive negative control (A100-40GB, 556.44~s, 40-task end-to-end 48-token rollouts, 11,881 prompt shaft tokens, zero backprop). Prompt-only Ridge delivers 75.0\% 1st-token exact match with Big ($2.5\times$ Small Alone) yet collapses to 0.0\% Pass@1 under unconstrained multi-step rollout due to exposure-bias drift.}
 \label{tab:chimera_exposure_bias}
 \small
 \begin{fittable}
@@ -626,7 +626,7 @@ We fine-tune only \texttt{Qwen3-0.6B} (\texttt{Arm2\_Small\_06B\_Finetuned\_Gear
 \begin{itemize}
  \item \emph{LMHead Weight Teleport (\texttt{Arm4}, $\alpha=2.0$):} Porting the Small output-head delta directly across the shaft lowers frozen Big~8B held-out task NLL from $4.3414 \to 3.5342$ and perplexity from $76.82 \to 34.27$ ($-55.4\%$ vs.\ untreated; $-55.5\%$ vs.\ \texttt{Arm3\_Big\_8B\_Shuffled\_Shaft\_Control} at 4.3439 NLL / 77.01 PPL) with zero 8B training.
  \item \emph{Coupled Gearbox ($\beta_h=1.0, \beta_{\text{lm}}=1.0$, \texttt{Arm5}):} Coupling hidden-state and head transport cuts frozen Big~8B eval perplexity to 48.04 ($-37.5\%$, NLL 3.8720) while simultaneously lowering general retention NLL from $4.5139 \to 4.4637$ ($-0.0502$).
- \item \textbf{Honest Scope Boundary:} On this zero-baseline protocol, perplexity reduction does not establish exact schema emission: discrete greedy \texttt{Exact Match} (0.00\%) and \texttt{Schema Format} (0.00\%) remain at zero on frozen Big~8B under \texttt{Arm4} and \texttt{Arm5} (while \texttt{Arm6} at $\beta_h=\beta_{\text{lm}}=1.5$ over-steers Big~8B to 149.22 PPL).
+ \item \textbf{Scope Boundary:} On this zero-baseline protocol, perplexity reduction does not establish exact schema emission: discrete greedy \texttt{Exact Match} (0.00\%) and \texttt{Schema Format} (0.00\%) remain at zero on frozen Big~8B under \texttt{Arm4} and \texttt{Arm5} (while \texttt{Arm6} at $\beta_h=\beta_{\text{lm}}=1.5$ over-steers Big~8B to 149.22 PPL).
 \end{itemize}
 
 \begin{table}[t]
@@ -690,7 +690,7 @@ To verify whether Representation Gearboxes and mid-sentence Automatic Transmissi
 
 First, fitting orthogonal Stiefel shafts across 2,949 character-aligned disjoint prose tokens reveals nearly identical cross-architecture alignment across both hybrid layer families: 10 QSA layers align at mean Stiefel $\cos=0.8915$ ($\text{CKA}=0.7986$) and 10 matched GDN layers align at mean Stiefel $\cos=0.8921$ ($\text{CKA}=0.7931$); maximum reported orthogonality errors were $1.510\times 10^{-12}$ (GDN) and $1.525\times 10^{-12}$ (QSA).
 Confirming our earlier stability contrast at 35B scale, unconstrained Ridge transfer again suffers severe spectral blowup ($\sigma_{\max} = 1.941$ QSA / $1.706$ GDN), degrading held-out task perplexity from $49.80 \to 87.88$ (linear) / $72.83$ (spherical) and WikiText-2 retention ($1.1513 \to 1.5627$).
-By contrast, unit-norm \texttt{Stiefel\_GDN\_10L\_Spherical} ($\|Q\|_2 = 1.0000$) maintains retention ($1.1491$) and edges out both frozen 35B baseline ($48.62$ vs.\ $49.80$ PPL) and random-orthogonal placebo ($50.62$ PPL), while honestly noting that intermediate-only porting leaves discrete 35B schema formatting at 0\% without coupled output-head transport.
+By contrast, unit-norm \texttt{Stiefel\_GDN\_10L\_Spherical} ($\|Q\|_2 = 1.0000$) maintains retention ($1.1491$) and edges out both frozen 35B baseline ($48.62$ vs.\ $49.80$ PPL) and random-orthogonal placebo ($50.62$ PPL), while noting that intermediate-only porting leaves discrete 35B schema formatting at 0\% without coupled output-head transport.
 
 Second, live mid-sentence Automatic Transmission with GDN-safe lazy incremental KV catch-up was evaluated across 36 verifiable held-out prompts (12 Python unit-test Code, 12 multi-step Math, 12 Prose/QA; Table~\ref{tab:auto_trans_35b}). The large model recorded zero tokenizer resynchronizations, while the small model recorded eight at threshold 0.50 and two at 0.80 (40 across all nine arms):
 \begin{itemize}

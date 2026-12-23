@@ -5,11 +5,11 @@
 
 This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv source bundles for MuTheta Lab technical reports and research papers on sub-3-bit quantization, high-density consumer LLM serving, speculative drafting, representation alignment, KV-cache compression, sparse bidirectional distillation, zero-materialization MoE-to-Dense execution, and proof-carrying `LOP3.LUT` silicon circuits. Every manuscript includes both positive silicon receipts and explicit negative controls evaluated under fixed hardware power and zero-swap envelopes.
 
-> **Release Policy:** **8 papers carry live permanent Zenodo DOIs** (Papers 1, 3, 4, 5, 6, 8, 9, and 10 live on Zenodo: updated builds live for Papers 1, 3, and 5; unchanged live v1 for Papers 4 and 6; plus brand-new permanent DOIs for **Paper 8** [`10.5281/zenodo.25429120`], **Paper 9 v1.1b** [`10.5281/zenodo.25429173`, `14` pages, `2` inline TikZ figures, `3`-member bundle, `216` Lean `4.36.0` declarations across `8` suites, `READY_FOR_ARXIV`], and **Paper 10 v1.1c** [`10.5281/zenodo.25429266`, `14` pages, `2` inline TikZ figures, `3`-member bundle, `618` constructive Lean `4.36.0` abstract specification declarations, `READY_FOR_ARXIV`]). **Paper 2 (Haro Engine)** is staged here as a GitHub Preprint (updated on Zenodo). Under arXiv's 2-paper/month quota, **Paper 5 (Splat-KV)** and **Paper 3 (Plato-Gearbox / Cardan)** hold our **December 2026 arXiv slots**, while **Papers 1, 2, 4, 6, 8, 9, and 10** queue for **2027 arXiv slots**. Copy-paste arXiv/Zenodo metadata, ASCII abstracts (`<= 1,920` chars), and full SHA-256 digests for all 9 papers live in **[`ARXIV-ZENODO-UPLOAD-PACKET.md`](ARXIV-ZENODO-UPLOAD-PACKET.md)**.
+> **Release Policy:** **9 papers carry live permanent Zenodo DOIs** (Papers 1, 3, 4, 5, 6, 8, 9, 10, and 11 live on Zenodo: updated builds live for Papers 1, 3, and 5; unchanged live v1 for Papers 4 and 6; plus permanent DOIs for **Paper 8** [`10.5281/zenodo.25429120`], **Paper 9 v1.1b** [`10.5281/zenodo.25429173`, `14` pages, `2` inline TikZ figures, `3`-member bundle, `216` Lean `4.36.0` declarations across `8` suites, `READY_FOR_ARXIV`], **Paper 10 v1.1c** [`10.5281/zenodo.25429266`, `14` pages, `2` inline TikZ figures, `3`-member bundle, `618` constructive Lean `4.36.0` abstract specification declarations, `READY_FOR_ARXIV`], and **Paper 11 v1.0** [`10.5281/zenodo.25440032`, `6` pages, `2` inline TikZ figures, `Mih` + `Haro-UMF v2` + Per-Expert Hot-Pinning]). **Paper 2 (Haro Engine)** is staged here as a GitHub Preprint (updated on Zenodo). Under arXiv's 2-paper/month quota, **Paper 5 (Splat-KV)** and **Paper 3 (Plato-Gearbox / Cardan)** hold our **December 2026 arXiv slots**, while **Papers 1, 2, 4, 6, 8, 9, 10, 11, and 13** queue for **2027 arXiv slots**. Copy-paste arXiv/Zenodo metadata, ASCII abstracts (`<= 1,920` chars), and full SHA-256 digests live in **[`ARXIV-ZENODO-UPLOAD-PACKET.md`](ARXIV-ZENODO-UPLOAD-PACKET.md)**.
 
 ---
 
-## Preprint Index (9 Papers)
+## Preprint Index (11 Public Papers)
 
 | # | Paper | Status Badges | Primary Area | Length / Figs / Tables / SHA-256 | Direct Links |
 | :-: | :--- | :--- | :--- | :---: | :--- |
@@ -19,9 +19,11 @@ This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv so
 | **8** | [**MoE-to-Dense and Its Opposite**](#8-moe-to-dense-and-its-opposite) | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25429120.svg)](https://doi.org/10.5281/zenodo.25429120) · `Zenodo LIVE` · `arXiv 2027 Candidate` | `cs.DC` / `cs.PF` / `cs.AR` / `cs.LO` | `17 pp` / `2 fig, 9 tab` (`394,371 B` PDF `b538a818` · `30,296 B` `.tar.gz` `b46cbb6e`) | [DOI](https://doi.org/10.5281/zenodo.25429120) · [PDF](paper8-moe2dense-and-opposite/paper8-moe2dense-and-opposite.pdf) · [LaTeX](paper8-moe2dense-and-opposite/main.tex) · [BibTeX](paper8-moe2dense-and-opposite/references.bib) · [Bundle](paper8-moe2dense-and-opposite/arxiv_submission.tar.gz) |
 | **9** | [**Mechanized Lean 4 Specs for `LOP3.LUT` & `LUT3` RTL (v1.1b)**](#9-mechanized-lean-4-specifications-for-zero-vram-gpu-bitwise-kernels-and-synthesizable-lut3-rtl) | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25429173.svg)](https://doi.org/10.5281/zenodo.25429173) · `Zenodo LIVE` · `v1.1b READY_FOR_ARXIV` | `cs.AR` / `cs.PL` / `cs.DC` / `cs.LO` | `14 pp` / `2 TikZ fig, 6 tab` (`471,942 B` PDF `5efa20a3` · `26,338 B` `.tar.gz` `85d2876c`) | [DOI](https://doi.org/10.5281/zenodo.25429173) · [PDF](paper9-lop3-proof-carrying-silicon/paper9-lop3-proof-carrying-silicon.pdf) · [LaTeX](paper9-lop3-proof-carrying-silicon/main.tex) · [BibTeX](paper9-lop3-proof-carrying-silicon/references.bib) · [Bundle](paper9-lop3-proof-carrying-silicon/arxiv_submission.tar.gz) |
 | **10** | [**Bounded-Depth `O(log_16 L)` Screening & `Haro-Pinball` (v1.1c)**](#10-bounded-depth-o-log_16-l-context-screening-and-lock-free-on-gpu-particle-scheduling) | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25429266.svg)](https://doi.org/10.5281/zenodo.25429266) · `Zenodo LIVE` · `v1.1c READY_FOR_ARXIV` | `cs.DC` / `cs.LG` / `cs.LO` | `14 pp` / `2 TikZ fig, 5 tab` (`479,126 B` PDF `1b3374b8` · `25,515 B` `.tar.gz` `cb8bd106`) | [DOI](https://doi.org/10.5281/zenodo.25429266) · [PDF](paper10-haro-pinball-o1-decode/paper10-haro-pinball-o1-decode.pdf) · [LaTeX](paper10-haro-pinball-o1-decode/main.tex) · [BibTeX](paper10-haro-pinball-o1-decode/references.bib) · [Bundle](paper10-haro-pinball-o1-decode/arxiv_submission.tar.gz) |
+| **11** | [**`Mih` + `Haro-UMF v2` + Per-Expert Hot-Pinning (v1.0)**](#11-eliminating-pcie-offload-bottlenecks-on-80-w-consumer-gpus) | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25440032.svg)](https://doi.org/10.5281/zenodo.25440032) · `Zenodo LIVE` · `arXiv 2027 Candidate` | `cs.AR` / `cs.DC` / `cs.LG` | `6 pp` / `2 TikZ fig, 2 tab` (`297,187 B` PDF `390ecbb2` · `8,992 B` `.tar.gz` `af7df1e5`) | [DOI](https://doi.org/10.5281/zenodo.25440032) · [PDF](paper11-haro-umf-hotpin/paper11-haro-umf-hotpin.pdf) · [LaTeX](paper11-haro-umf-hotpin/main.tex) · [Bundle](paper11-haro-umf-hotpin/arxiv_submission.tar.gz) |
 | **2** | [**Haro Engine**](#2-haro-engine-high-density-multi-million-token-serving-across-five-silicon-tiers) | `Ready for Zenodo DOI` · `arXiv 2027 Candidate` | `cs.DC` / `cs.PF` / `cs.LG` / `cs.CL` | `12 pp` / `2 fig, 6 tab` (`446 KB` PDF · `112.0 KB` `.tar.gz`) | [PDF](paper2-haro-pure-vram/paper2-haro-pure-vram.pdf) · [LaTeX](paper2-haro-pure-vram/main.tex) · [BibTeX](paper2-haro-pure-vram/references.bib) · [Bundle](paper2-haro-pure-vram/arxiv_submission.tar.gz) |
 | **4** | [**Vortex-D / Eolo**](#4-vortex-d--eolo-hybrid-state-parallel-tree-diffusion-drafting) | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25072633.svg)](https://doi.org/10.5281/zenodo.25072633) · `arXiv 2027 Candidate` | `cs.CL` / `cs.LG` / `cs.DC` | `11 pp` / `0 fig, 11 tab` (`325 KB` PDF · `18.9 KB` `.tar.gz`) | [DOI](https://doi.org/10.5281/zenodo.25072633) · [PDF](paper4-vortex-d/paper4-vortex-d.pdf) · [LaTeX](paper4-vortex-d/main.tex) · [BibTeX](paper4-vortex-d/references.bib) · [Bundle](paper4-vortex-d/arxiv_submission.tar.gz) |
 | **6** | [**BiCore**](#6-bicore-bidirectional-intersecting-weight-distillation) | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25072700.svg)](https://doi.org/10.5281/zenodo.25072700) · `arXiv 2027 Candidate` | `cs.LG` / `cs.CL` | `7 pp` / `0 fig, 4 tab` (`309 KB` PDF · `10.8 KB` `.tar.gz`) | [DOI](https://doi.org/10.5281/zenodo.25072700) · [PDF](paper6-bicore/paper6-bicore.pdf) · [LaTeX](paper6-bicore/main.tex) · [BibTeX](paper6-bicore/references.bib) · [Bundle](paper6-bicore/arxiv_submission.tar.gz) |
+| **13** | [**Rank-One Ancestor State Logs for Gated DeltaNet Trees**](#13-exact-zero-clone-speculative-trees-for-gated-deltanet-via-rank-one-ancestor-logs) | `READY_FOR_ARXIV` · `arXiv 2027 Candidate` | `cs.LG` / `cs.DC` / `cs.LO` | `12 pp` / `2 fig, 4 tab` (`444,391 B` PDF `7965243f` · `116,556 B` `.tar.gz` `533b8834`) | [PDF](paper13-rank1-deltanet-tree/paper13-rank1-deltanet-tree.pdf) · [LaTeX](paper13-rank1-deltanet-tree/main.tex) · [BibTeX](paper13-rank1-deltanet-tree/references.bib) · [Bundle](paper13-rank1-deltanet-tree/arxiv_submission.tar.gz) · [Lean](paper13-rank1-deltanet-tree/lean/RankOneTree.lean) |
 
 ---
 
@@ -66,7 +68,7 @@ This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv so
 
 **Headline Verified Numbers:**
 - **80.000 W 16 GB Laptop RTX 4090 (`<= 79 C`, `0` WDDM):** **`1,234.0 tok/s` (`15.43 tok/s/W`, `3.73x`, `100%` wide accept, `0` rewinds, `0.00 ms` novel overhead)**; `40/40L` `C=16`, `C=12` `251.9 agg / 341.6 sum`, `1.25M` pure-VRAM-KV, and Native Vision (BF16) on (`160.8 ms` turn-2 TTFT, `2.07 GiB` free).
-- **250.00 W 24 GB RTX 3090 (`<= 71 C`, `0` Xids):** Pure-VRAM **`C=96` (`96/96`, `0` bleed, `524.2 sum` / `318.6 agg`; peak `609.8` @ `C=72`)**, **`1,241.1 tok/s` Base refactor**, **`4.00M` filled live `Splat-Page-Router` (`138.83 tok/s` decode / `3,882` prefill / `14.2 GiB` VRAM, `9.94 GiB` free)**, native CUDA `Splat-KV` `20.00M` pure-VRAM fit, standalone PCIe Gen4 DMA up to `10.00M` tokens with KV pages kept in host RAM (`4,883x` PCIe cut), zero-LUT `1.729 bpw` 5-trit/byte ALU (`-1.484 GiB`, `0` spills; honestly documenting PTQ `-4.8 dB` SQNR needing ternary QAT), and `180.0x` `2x256K` Tiered KV Paging.
+- **250.00 W 24 GB RTX 3090 (`<= 71 C`, `0` Xids):** Pure-VRAM **`C=96` (`96/96`, `0` bleed, `524.2 sum` / `318.6 agg`; peak `609.8` @ `C=72`)**, **`1,241.1 tok/s` Base refactor**, **`4.00M` filled live `Splat-Page-Router` (`138.83 tok/s` decode / `3,882` prefill / `14.2 GiB` VRAM, `9.94 GiB` free)**, native CUDA `Splat-KV` `20.00M` pure-VRAM fit, standalone PCIe Gen4 DMA up to `10.00M` tokens with KV pages kept in host RAM (`4,883x` PCIe cut), zero-LUT `1.729 bpw` 5-trit/byte ALU (`-1.484 GiB`, `0` spills; explicitly documenting PTQ `-4.8 dB` SQNR needing ternary QAT), and `180.0x` `2x256K` Tiered KV Paging.
 - **RTX PRO 6000 Blackwell 96 GB (`sm_120`, 100% VRAM):** **`571.0` / `453.0` tok/s repeat-stable speculative decode** (`MIH1 Base` / `Mih-4.1 Daily`; plain greedy `239.7` / `200.2`), exact against plain greedy decoding on `12/12` probes of `512` tokens (text-only; the Blackwell native-vision gate is pending), `1,502` sustained / `3,960` peak Base (`3,882` Daily), **`C=256` `0` bleed (`565.8 agg @ C=192`; `808.6 @ C=64`)**, and **`8.39M` pure-VRAM engine & `96.00M` standalone `Splat-KV` kernel (`86.95 GiB`, `0` OOM)**.
 - **16 GB Mac Mini M4 (`0` OS swap-outs) & 125.00 W 12 GB RTX 2060:** M4 runs native Metal `Splat-KV` to **`1.00M` live filled context (`23.90 tok/s`, `10.8 GiB`, `0` swaps)** and **`2.50M` pure-Metal allocation (`0` swaps)** alongside `C=12` (`108.2 sum`, `0` swaps), `88.6 tok/s @ T=256`, and Native Vision (BF16) on (`10.45x` TTFT); RTX 2060 hits GPU-native LSA-PCA (`0` CPU fallback), `250K` context, and Native Vision (BF16) on.
 
@@ -96,8 +98,8 @@ This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv so
 **Headline Verified Numbers:**
 - **Cross-arch MoE shaft & VRAM pinning:** `0.9916` cross-pack routing cosine; `8.88x` CUDA-to-Metal enrichment with exact L19 Rank `#1/#2/#3` match; `-3.00` knockout triggers `6.73x` (RTX 3090, `p=0.00443`) and `4.49x` (Mac Mini M4) collapse while blind `+0.30` boosts fail placebo (`p=1.0`); pinning 128 experts at `0.0 MiB` overhead cuts tight-VRAM wall time `-20.3%` (3090) and lifts VRAM hit rate `+52.9%` relative (80 W Laptop 4090).
 - **Orthogonal gearboxes & early-exit prefill:** Orthogonal shafts keep CKA `>= 0.997` where matched rank-16 LoRA drifts to `0.851`, and lower held-out validation NLL against shuffled and random controls (`0.2465` vs at best `0.336`); their task pass rate is not a significant gain (exact McNemar `p = 0.50`), so we make no accuracy claim. Zero-training `1.7B -> 8B` early-exit prefill delivers `1.82x-1.87x` speedup across `1K-8K` tokens (`76.95-78.05%` Top-1 agreement vs `64.69%` for the 1.7B alone); spherical retraction transfers unhinted skills zero-shot (`-1.32 NLL`, `3.75x` PPL drop).
-- **Zero-Big-Training Upgrade Porting (8B & 35B Hybrid MoE), Cross-Modal Speech Gearbox, & Automatic Transmission:** Porting a `0.6B` adaptation reduces frozen `8B` eval PPL `76.82 -> 34.27` (`-55.4%`); across the shared `248K` vocab, zero-FLOP Stiefel porting onto frozen `35B` hybrid MoE cuts PPL `-38.5%` (`49.80 -> 30.62`, `96.31%` WT2 Top-1, `3.51x` better than Random Ortho, 4-stream `mHC` `cos 0.80-0.93`, honest `0%` greedy schema boundary). Across speech-to-text, a frozen `Whisper-small -> Qwen3-1.7B` Stiefel Gearbox hits `0.9556` cos and `37.6% R@1 / 66.7% R@5` (`2.49x` over exploding Ridge). Mid-sentence Automatic Transmission hits `100.0%` Top-1 saving `54.19%` of 8B calls and scales to frozen `Qwen4-35B-A3B` (`4.014x` live speedup saving `91.38%` of 35B calls at 100% Code & Prose parity).
-- **Explicit negative closures:** Honest closures on online zero-init reverse-gear synchromesh clutches (`+0.0000 tau`), blind additive logit boosting (`p=1.0`), and unconstrained multi-layer Ridge spectral blowup (`17.08 NLL`).
+- **Zero-Big-Training Upgrade Porting (8B & 35B Hybrid MoE), Cross-Modal Speech Gearbox, & Automatic Transmission:** Porting a `0.6B` adaptation reduces frozen `8B` eval PPL `76.82 -> 34.27` (`-55.4%`); across the shared `248K` vocab, zero-FLOP Stiefel porting onto frozen `35B` hybrid MoE cuts PPL `-38.5%` (`49.80 -> 30.62`, `96.31%` WT2 Top-1, `3.51x` better than Random Ortho, 4-stream `mHC` `cos 0.80-0.93`, `0%` greedy schema boundary). Across speech-to-text, a frozen `Whisper-small -> Qwen3-1.7B` Stiefel Gearbox hits `0.9556` cos and `37.6% R@1 / 66.7% R@5` (`2.49x` over exploding Ridge). Mid-sentence Automatic Transmission hits `100.0%` Top-1 saving `54.19%` of 8B calls and scales to frozen `Qwen4-35B-A3B` (`4.014x` live speedup saving `91.38%` of 35B calls at 100% Code & Prose parity).
+- **Explicit negative closures:** Negative closures on online zero-init reverse-gear synchromesh clutches (`+0.0000 tau`), blind additive logit boosting (`p=1.0`), and unconstrained multi-layer Ridge spectral blowup (`17.08 NLL`).
 
 ```bibtex
 @misc{tenorio2026gearboxes,
@@ -127,7 +129,7 @@ This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv so
 - **Compact footprint & speed:** `193.67 MiB` mixed `Q4/Q8` VXDF v5 (`2.65x` smaller than 514 MiB DFlash2+Selector, `0 B` extra shared 248,320 `lm_head`, `0.00%` OOV), running `1.804 ms` Hybrid FP8 (`2.26x` faster than DFlash2's `4.070 ms`) with `0.0` CUDA-graph diff.
 - **Lossless acceptance records:** `tau=3.4732` BF16 on 48 disjoint prompts (`48/48` lossless, `+0.2164` over DFlash2), rising to `tau=3.9285` (`4.93 tok/verify`, `+21.1%` vs DFlash2, `60/60` exact lossless) on the identical 193.7 MiB weights via Attention-Pointer Copy + Engram + `T=32` MC-SMC trees.
 - **Live 3-tier silicon serving:** Beats 610 MiB DFlash2 live on BOTH tiers on a 250.00 W RTX 3090 (`354.8` Base mean, `402.8` edit, `824.7` `C=32` sum, `-363 MiB` VRAM) AND on an 80.00 W Laptop RTX 4090 (`207.2` Base / `30.7` Daily, `1.25 ms` FP16-Act TC `cos=0.999999`, `276.8` T2 live SSE, `502.0` `C=8` steady, `0` WDDM), and runs natively on 16 GB Apple M4 Metal (`-310 MiB` RAM, `0` swaps) with `+0 B` `CopyPtr + Engram T=16` hitting `48.84 tok/s` (`+33.5%`) edit, `56.83` `C=4` sum (`85.6%` Zero-FLOP), and `26.80 tok/s` Vision.
-- **Honest falsification:** In-trunk QSA block-diffusion LoRA lowers masked CE `8.86 -> 5.75` yet leaves 1-step Top-1 stuck at `12.50%` and degrades causal prefix fidelity to `85.63%`.
+- **Falsification:** In-trunk QSA block-diffusion LoRA lowers masked CE `8.86 -> 5.75` yet leaves 1-step Top-1 stuck at `12.50%` and degrades causal prefix fidelity to `85.63%`.
 
 ```bibtex
 @misc{tenorio2026vortexd,
@@ -155,7 +157,7 @@ This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv so
 
 **Headline Verified Numbers:**
 - **Dense 36-layer `Qwen3-8B` 8K-64K scaling:** Keeping `8%` global novelty-norm salient keys exact over `16x` Splat-KV cuts 64K GPU KV `9,000 -> 1,795 MiB (-80.1%)` and peak VRAM `24.57 -> 17.08 GiB` (`-7.49 GiB` at `17.0%` effective KV). At `12%` salience (`20.6%` effective KV at 64K), Splat-KV has lower perplexity than uniform pooling at all four lengths (`8K`, `16K`, `32K`, `64K`).
-- **Hybrid 30-GDN + 10-QSA `Qwen4-35B-A3B` 8K-64K scaling:** Keeping the 30 linear-recurrent GDN layers exact O(1) and compressing the 10 full-attention QSA layers, `Arm3` lowers `8K` NLL by `0.0661` purely from MGF and keeps `100.0%` Top-1 agreement across `16K-64K`, shrinking 64K QSA GPU KV `1,312.0 -> 311.0 MiB (-1.00 GiB)` while honestly showing exact GDN recurrence saturates both salient arms at `16K-64K`.
+- **Hybrid 30-GDN + 10-QSA `Qwen4-35B-A3B` 8K-64K scaling:** Keeping the 30 linear-recurrent GDN layers exact O(1) and compressing the 10 full-attention QSA layers, `Arm3` lowers `8K` NLL by `0.0661` purely from MGF and keeps `100.0%` Top-1 agreement across `16K-64K`, shrinking 64K QSA GPU KV `1,312.0 -> 311.0 MiB (-1.00 GiB)` while explicitly showing exact GDN recurrence saturates both salient arms at `16K-64K`.
 - **128K YaRN, Native CUDA 4M/20M & Metal 1M/2.5M, 96M Kernel, Stiefel-MoDA, & Barnes-Hut `O(log N)` (v2):** Stacking calibrated damped-MGF with `TQT-KV4` reaches `15.83x` at `32K` and `22.01x` at `128K` YaRN (`19.33 -> 0.878 GB`, `3.99x` lower KL, `8.27x` lower PPL vs Uniform); `Splat-Batch` packs `8.39M` concurrent tokens into `13.4-13.9 GB` and compresses 1-hour video `63.1x` (`0.60 GB`, `1.000` cos); zero-training `Stiefel-MoDA` lifts cross-layer cos `104x` K / `950x` V to beat single-layer `Splat-KV`; native CUDA reaches `20.00M` pure-VRAM fit, live `4.00M` decode at `138.83 tok/s` (`7.12x`), `10.00M` standalone DMA with KV pages in host RAM (`4,883x` PCIe cut), and `96.00M` standalone Blackwell kernel (`86.95 GiB`); native Metal hits `1.00M` filled (`23.90 tok/s`) & `2.50M` pure-Metal (`0` swaps) on 16 GB Apple M4; and `Fourier-RoPE` + `Barnes-Hut O(log N)` Splat-Tree cuts `10M` scan latency `4.63x` (`21.16 -> 4.57 ms`; `2.42x` @ `4M`, `0.9946` cos).
 - **End-to-end 8K fidelity & explicit negative controls:** At `4x` pure compression on 8K Qwen3-8B, Clustered Splat-KV cuts PPL `5.522 -> 2.826` (`-2.70` vs Uniform, `-1.36` pure MGF, `78.12%` Top-1) and lifts `16x` cosine to `0.8973`. Negative controls: pure un-augmented `16x` splatting and local-window outlier scoring both lose exact retrieval of planted keys, so global novelty-norm salience is required.
 
@@ -281,6 +283,63 @@ This repository hosts complete PDFs, LaTeX sources, bibliographies, and arXiv so
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.25429266},
   url          = {https://doi.org/10.5281/zenodo.25429266}
+}
+```
+
+---
+
+## 11. Eliminating PCIe Offload Bottlenecks on 80 W Consumer GPUs
+
+- **Full Title:** Eliminating PCIe Offload Bottlenecks on 80 W Consumer GPUs: Zero-LUT Trellis Compression, Zero-Copy Pinned Ring DMA, and Per-Expert Hot-Pinning (`v1.0`)
+- **Author:** Marco P. Tenorio-Esparza (MuTheta Lab)
+- **Status:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25440032.svg)](https://doi.org/10.5281/zenodo.25440032) | `PUBLISHED_ZENODO` (`cs.AR`, cross-list `cs.DC`, `cs.LG`)
+- **DOI:** [https://doi.org/10.5281/zenodo.25440032](https://doi.org/10.5281/zenodo.25440032)
+- **Files:** [paper11-haro-umf-hotpin/paper11-haro-umf-hotpin.pdf](paper11-haro-umf-hotpin/paper11-haro-umf-hotpin.pdf) ([main.pdf](paper11-haro-umf-hotpin/main.pdf), `6 pp`, `297,187 B`, SHA-256 `390ecbb29c178818ad29125ed5a9517d38986b535d8796b0d8afc5b0cacf3aef`) | [main.tex](paper11-haro-umf-hotpin/main.tex) | [arxiv_submission.tar.gz](paper11-haro-umf-hotpin/arxiv_submission.tar.gz) (`8,992 B`, `main.tex` only, SHA-256 `af7df1e5412521990dacb9efdcd93c0d612fecb71e616b2373ba6303c7ff308e`)
+
+**Summary:** Three-layer consumer-GPU serving stack combining zero-LUT in-register trellis compression (`Mih kv6_ldlq` and per-layer `Mixed-K15`), zero-copy 64 B double-buffered pinned DMA ring (`Haro-UMF v2` with monotonic generation/epoch/CRC32 fences and Shadow-LRU heat), and per-expert hot-VRAM pinning with `44 MiB` hardware L2 residency and unified unbound `64K -> 512K` KV paging (`80.000 W` Laptop RTX 4090, BF16 vision resident, `0` OS swap-outs).
+
+**Headline Verified Numbers:**
+- **Three-layer progression (`80.000 W` RTX 4090 Laptop, BF16 vision resident):** Whole-layer `kv6_ldlq` offload `68.00 tok/s` -> `Haro-UMF v2` + Shadow-LRU `76.73 tok/s` (`+12.84%`, `544.0 GB` PCIe saved, `0` faults) -> Per-Expert Hot-Pinning `224/256` slots **`195.99 tok/s` warm (`2.88x`) / `234.74 tok/s` cold thermal (`3.45x`, `99.56%` VRAM hit, `3.04 TB` PCIe saved)**.
+- **Fully resident `Mixed-K15` & unified single-server paging:** `40/40`-VRAM `Mixed-K15` hits `248.93 tok/s` coding and `173.79 tok/s` at `100.6K` context; unified single live server integrates `cudaGraphCondTypeWhile` + `1M` INT8 host-RAM Engram (`62.94 MiB`, `0 B` weight VRAM, `2.0 MiB` `LOP3` Bloom `98.03%` read cut) and transitions from `64K` (`68.09 tok/s`) to `512K` (`80.75 tok/s`, `15.18 GiB` peak, `0` WDDM, `0` OS swaps). Stage-2 matched-BF16 public accuracy suites remain queued.
+
+```bibtex
+@misc{tenorio2026haroumfhotpin,
+  title        = {Eliminating PCIe Offload Bottlenecks on 80 W Consumer GPUs: Zero-LUT Trellis Compression, Zero-Copy Pinned Ring DMA, and Per-Expert Hot-Pinning},
+  author       = {Tenorio-Esparza, Marco P.},
+  year         = {2026},
+  month        = dec,
+  version      = {v1.0},
+  publisher    = {Zenodo},
+  doi          = {10.5281/zenodo.25440032},
+  url          = {https://doi.org/10.5281/zenodo.25440032}
+}
+```
+
+---
+
+## 13. Exact Zero-Clone Speculative Trees for Gated DeltaNet via Rank-One Ancestor Logs
+
+- **Full Title:** Exact Zero-Clone Speculative Trees for Gated DeltaNet via Rank-One Ancestor Logs
+- **Author:** Marco P. Tenorio-Esparza (MuTheta Lab)
+- **Status:** `READY_FOR_ARXIV` | `Ready for Zenodo DOI` | `arXiv 2027 Candidate` (`cs.LG`, cross-list `cs.DC`, `cs.LO`)
+- **Files:** [paper13-rank1-deltanet-tree/paper13-rank1-deltanet-tree.pdf](paper13-rank1-deltanet-tree/paper13-rank1-deltanet-tree.pdf) ([main.pdf](paper13-rank1-deltanet-tree/main.pdf), `12 pp`, `444,391 B`, SHA-256 `7965243f7e79af3e2f9fb26cf3e58b82a4b9824ce2cb64549d0fe40481d5c512`) | [main.tex](paper13-rank1-deltanet-tree/main.tex) | [references.bib](paper13-rank1-deltanet-tree/references.bib) | [arxiv_submission.tar.gz](paper13-rank1-deltanet-tree/arxiv_submission.tar.gz) (`116,556 B`, `5` files incl. `2` vector PDF figures, SHA-256 `533b8834af677937fc0ab09122b5b9f2ae0f66685986226e34b59cc2f930e044`) | [lean/RankOneTree.lean](paper13-rank1-deltanet-tree/lean/RankOneTree.lean) (`18,550 B`, SHA-256 `3407f4ae04717767b370eb09f4aec8558ae35b5d0f145580e869aa406a175a3f`)
+
+**Summary:** Speculative tree verification breaks on Gated DeltaNet hybrids because cloning a dense 30-layer matrix state writes `60 MiB` per candidate node and overflows device memory on wide trees. Rank-One Ancestor State Logs keep one immutable root matrix `S_0` and store only a decay scalar and two vectors per node, computing exact outputs and delta updates via a division-free `O(N * depth)` ancestor-only Gram pass, resolving width-`W` short convolutions via 32-bit parent pointers, and committing `d^2` dense matrix writes exclusively along the accepted branch.
+
+**Headline Verified Numbers:**
+- **Mechanized Lean `4.36.0` verification (`Init`-only, zero Mathlib):** `58` named declarations (`23` theorems: `14` substantive, `4` arithmetic, `5` adversarial; `0 sorry`, `0 Classical.choice`, `0` warnings, `leanchecker -v` replayed `1/1` module exit `0`, `6` injected false claims rejected).
+- **Payload reduction (`30L`, `H=32`, `d=128`):** **`63.75x`** in FP32 (`1,028 B/head`; `481.875 MiB` at `N=512` vs `30,720 MiB` clone) and **`127.0x`** in mixed FP16 (`516 B/head`; `241.875 MiB` at `N=512`).
+- **RTX 3090 `250.00 W` (`sm_86`, CUDA `13.0.1`, `0` spills/`0` LDL/`0` STL, `0` breaches, max `247.2 W`, `67.0 C`, `0 B` leak):** `2.31x-4.73x` vs Naive Clone and `1.59x-2.39x` vs Fused Out-of-Place across 12 runnable topologies; runs `N=512` live (`107.02 ms` FP32 / `107.66 ms` FP16) where dense cloning exceeds `24 GiB` VRAM; FP32 max error `8.77e-8` vs FP64 (`1.19e-7` vs OOP), FP16 max error `1.27e-4`.
+- **Apple M4 Metal (`16 GB` UMA, `0` OS swap-outs, `1,341.3 MiB` peak RSS, `0 B` leak):** `3.48x-5.60x` vs Naive Clone and `1.84x-2.97x` vs Fused Out-of-Place (`eagle_32`: `78.92 / 41.80 -> 14.09 ms`, `eagle_64`: `158.49 / 83.69 -> 32.58 ms`); runs `N=128, 256, 512` live at `0` swap-outs where cloning (`7.50 / 15.00 / 30.00 GiB`) exceeds `16 GB` UMA zero-swap capacity; FP32 max error `8.93e-8` vs FP64, FP16 max error `1.93e-4`.
+
+```bibtex
+@misc{tenorio2026rank1deltanettree,
+  title        = {Exact Zero-Clone Speculative Trees for Gated DeltaNet via Rank-One Ancestor Logs},
+  author       = {Tenorio-Esparza, Marco P.},
+  year         = {2026},
+  month        = dec,
+  howpublished = {MuTheta Lab Preprint (READY\_FOR\_ARXIV; Ready for Zenodo DOI)},
+  url          = {https://github.com/MuThetaLabs/papers}
 }
 ```
 

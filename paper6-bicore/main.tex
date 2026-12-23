@@ -27,9 +27,9 @@ Parameter-efficient fine-tuning and distillation typically optimize strictly for
 While forward-only tuning lowers forward loss, it frequently exhibits severe \emph{reversal asymmetry}---failing to reconstruct originating prompts from verified solutions---and risks catastrophic forgetting on general text.
 We introduce BiCore, a sparse sub-network distillation method grounded in bidirectional intersecting-weight sensitivity ($S_{\text{fwd}} \cap S_{\text{rev}}$).
 Profiling per-row gradient norms independently for forward generation and reverse prompt reconstruction across \texttt{Qwen3-1.7B} reveals a structured bidirectional core whose top-12\% overlap exceeds independent chance by $3.59\times$ while differing from forward-only masks on 31.0\% of rows (47.4\% Jaccard union distance).
-Updating strictly this 12\% intersecting core under a joint bidirectional objective matches forward-only distillation, collapses reverse prompt-reconstruction perplexity by $8.21\times$ relative to baseline ($6.90\times$ relative to forward-only tuning), and improves general-text retention NLL instead of degrading it.
-Training forward-only on the identical intersecting mask eliminates reverse gains, confirming that both the mask and bidirectional objective are jointly necessary.
-Finally, a 2\% lower-sparsity ablation still beats 5\% baselines at $2.5\times$ fewer tuned rows while exposing mild retention drift and unchanged discrete pass rates under short distillation budgets.
+Updating strictly this 12\% intersecting core under a joint bidirectional objective lowers forward NLL within 0.0046 of forward-only tuning, collapses reverse prompt-reconstruction perplexity by $8.21\times$ relative to baseline ($6.90\times$ vs.\ forward-only), and improves general-text retention NLL instead of degrading it.
+Forward-only training on the identical mask lowered reverse NLL from 2.9431 to 2.7277 ($-0.2154$); joint bidirectional training lowered it further to 0.8381 ($-1.8896$ additional). No equivalence margin or full factorial test establishes equality or joint necessity.
+Finally, a 2\% row-budget ablation (40\% as many rows as the 5\% arms) beats 5\% random on forward NLL ($-0.0117$) and 5\% forward-only on reverse NLL ($-0.5493$) while trailing each control on the opposite objective, exposing mild retention drift under short budgets.
 \end{abstract}
 
 % ==============================================================================
@@ -50,9 +50,9 @@ This hypothesis mirrors our parallel systems finding in sparse Mixture-of-Expert
 We evaluate BiCore systematically on \texttt{Qwen3-8B} $\to$ \texttt{Qwen3-1.7B} (NVIDIA A100-SXM4-40GB), contributing four findings detailed in Section~\ref{sec:results}:
 \begin{enumerate}
  \item \textbf{Structured Bidirectional Row Core:} Forward and reverse per-row sensitivities exhibit statistically significant non-random overlap ($3.59\times$ exact chance $0.12/(2-0.12)$ at top 12\%) yet diverge substantially from unidirectional forward-only rankings.
- \item \textbf{Reverse Consistency With Improved Retention at Moderate Sparsity:} Restricting joint bidirectional distillation to the 12\% intersecting core cuts reverse perplexity by an order of magnitude while improving held-out general retention, and ablating the bidirectional loss on the identical mask demonstrates joint mask--objective necessity (Table~\ref{tab:bicore_12pct_main}).
- \item \textbf{Lower Sparsity Frontier:} Pushing the mask down to 2\% of rows still outperforms 5\% random-bidirectional and forward-only baselines at $2.5\times$ fewer parameters, while locating the onset of mild retention drift beneath the 12\% sweet spot (Table~\ref{tab:bicore_2pct_floor}).
- \item \textbf{Honest Discrete-Pass Scope and MoE Parallel:} Across short 48-transcript budgets, discrete greedy task pass stays unchanged even as probabilistic calibration improves sharply, and the dense row core parallels sparse MoE intersecting-expert circuits.
+ \item \textbf{Reverse Consistency With Improved Retention at Moderate Sparsity:} Restricting joint bidirectional distillation to the 12\% intersecting core lowers reverse NLL from 2.9431 to 0.8381 while improving held-out general retention; forward-only training on the same mask still lowers reverse NLL from 2.9431 to 2.7277 ($-0.2154$), and joint training lowers it by an additional $1.8896$ (Table~\ref{tab:bicore_12pct_main}).
+ \item \textbf{Lower Sparsity Tradeoff:} At 2\% of rows (40\% as many rows as the 5\% arms; 98\% inactive), forward NLL is 0.0117 lower than 5\% random and reverse NLL is 0.5493 lower than 5\% forward-only, while trailing 5\% forward-only on forward NLL ($+0.0214$) and 5\% random on reverse NLL ($+0.0913$), locating mild retention drift beneath the 12\% operating point (Table~\ref{tab:bicore_2pct_floor}).
+ \item \textbf{Discrete-Pass Scope and MoE Parallel:} Across short 48-transcript budgets, discrete greedy task pass stays unchanged even as probabilistic calibration improves sharply, and the dense row core parallels sparse MoE intersecting-expert circuits.
 \end{enumerate}
 
 % ==============================================================================
@@ -86,8 +86,8 @@ Rather than selecting rows that score high in only one direction, \texttt{BiCore
 \[
 S_{\text{inter}}(r) = \sqrt{\tilde{S}_{\text{fwd}}(r) \cdot \tilde{S}_{\text{rev}}(r)}.
 \]
-For a target sparsity budget $k \in (0, 1)$ (specifically $k = 0.12$ in Experiment~1 yielding 41,288 active rows, and $k = 0.02$ in Experiment~2), we form the binary row mask $M_{\text{inter}} \in \{0, 1\}^R$ retaining strictly the top-$k$ rows ranked by $S_{\text{inter}}$.
-All remaining $(1 - k) R$ rows are frozen identically at their pretrained values $\theta_0$ throughout training by zeroing masked row gradients prior to the optimizer step.
+For a target sparsity budget $k \in (0, 1)$ (specifically $k = 0.12$ in Experiment~1: $0.12 \times 344{,}064 = 41{,}287.68$, rounded to 41,288 active rows, and $k = 0.02$ in Experiment~2), we form the binary row mask $M_{\text{inter}} \in \{0, 1\}^R$ retaining strictly the top-$k$ rows ranked by the geometric-mean score $S_{\text{inter}}$ (deterministic index tie-breaking; distinct from a literal set intersection).
+All remaining $(1 - k) R$ rows are frozen identically at their pretrained values $\theta_0$ throughout training by zeroing masked row gradients and restoring frozen rows (with optimizer state/weight decay masked) after every update.
 
 \subsection{Joint Bidirectional Distillation Objective and Causal Controls}
 \label{sec:controls}
@@ -112,8 +112,8 @@ To isolate whether gains arise from (a) sparse parameter regularization alone, (
 
 Both primary experiments run on an NVIDIA A100-SXM4-40GB GPU, distilling from \texttt{Qwen/Qwen3-8B} into \texttt{Qwen/Qwen3-1.7B} across all $344{,}064$ linear projection rows:
 \begin{itemize}
- \item \emph{Experiment~1 (12\% Bidirectional Core Proof, 967.57~s):} Evaluates five arms at exact $k = 12\%$ budget ($41{,}288$ active rows per arm), measuring held-out Forward NLL ($X \to Y$), held-out Reverse prompt-reconstruction NLL ($Y \to X$), discrete greedy Task Pass on 32 verifiable held-out coding/logic/math tasks, and general language-modeling Retention NLL (and drift $\Delta_{\text{ret}}$ relative to \texttt{Base\_Small} at 1.9172) on disjoint prose/knowledge text.
- \item \emph{Experiment~2 (2\% Sparsity-Floor Ablation, 1,099.92~s, $n = 48$ verified-correct Python coding transcripts):} Evaluates whether an ultra-sparse 2\% intersecting core (2\% Intersect Bidir) outperforms $2.5\times$ larger 5\% baselines (5\% Random Bidir and 5\% Forward-Only) on the identical 32-task evaluation set and 1.9172 general retention benchmark.
+ \item \emph{Experiment~1 (12\% Bidirectional Core Proof, 967.57~s):} Evaluates five arms at exact $k = 12\%$ budget ($41{,}288$ active rows per arm), measuring held-out Forward NLL ($X \to Y$), held-out Reverse prompt-reconstruction NLL ($Y \to X$), and general language-modeling Retention NLL (and drift $\Delta_{\text{ret}}$ relative to \texttt{Base\_Small} at 1.9172) on disjoint prose/knowledge text. (Private 32-task pass counts are omitted from public copy; the raw arm log for Table~\ref{tab:bicore_12pct_main} remains pending archival re-verification.)
+ \item \emph{Experiment~2 (2\% Sparsity-Floor Ablation, 1,099.92~s, $n = 48$ verified-correct Python coding transcripts):} Compares a 2\% intersecting core (40\% as many rows as the 5\% arms; 98\% inactive) against 5\% Random Bidir and 5\% Forward-Only on Forward NLL, Reverse NLL, and general Retention NLL (1.9172 baseline; private 32-task counts omitted).
 \end{itemize}
 
 % ==============================================================================
@@ -153,53 +153,53 @@ Top-12\% Jaccard $(S_{\text{fwd}}, S_{\text{inter}})$ & 0.5263 (52.63\%) & 31.0\
 Table~\ref{tab:bicore_12pct_main} reports the five-arm causal ablation at exact 12\% row budget (Experiment~1, 967.57~s).
 Three findings establish both the strength and exact mechanism of \texttt{BiCore}:
 \begin{enumerate}
- \item \textbf{Forward Quality Beats Random Masking and Matches Forward-Only:} Updating only the 12\% bidirectional intersection under joint supervision (12\% Intersect Bidir) cuts Forward NLL from 0.6594 $\to$ 0.1665 (PPL $1.93 \to 1.18$), clearly outperforming a matched 12\% Random Mask (0.1936) and staying within $+0.0046$ NLL of dedicated Forward-Only tuning (0.1619) despite allocating half its gradient signal to reverse reconstruction.
- \item \emph{$8.21\times$ Reverse Perplexity Collapse Requires BOTH Mask and Bidirectional Loss:} 12\% Intersect Bidir slashes Reverse prompt-reconstruction NLL from 2.9431 (PPL 18.97) $\to$ 0.8381 (PPL 2.31)---an $8.21\times$ perplexity reduction vs.\ Base and a $6.90\times$ perplexity reduction vs.\ Forward-Only (NLL 2.7697, PPL 15.95). Crucially, training Forward-Only on the \emph{exact same} 12\% intersection leaves Reverse NLL stranded at 2.7277 (PPL 15.30), demonstrating that the intersecting mask provides the right parameter subspace while the bidirectional objective is required to activate it.
- \item \textbf{Improved General Retention:} Rather than degrading held-out general text, 12\% Intersect Bidir \emph{improves} general Retention NLL from 1.9172 $\to$ 1.6424 ($\Delta = -0.2748$) while preserving exact discrete task pass at 46.88\% (15/32) across all five configurations.
+ \item \textbf{Forward Quality Beats Random Masking Within 0.0046 of Forward-Only:} Updating only the 12\% bidirectional intersection under joint supervision (12\% Intersect Bidir) cuts Forward NLL from 0.6594 $\to$ 0.1665 (PPL $1.93 \to 1.18$), outperforming a matched 12\% Random Mask (0.1936) while differing from dedicated Forward-Only tuning (0.1619) by $+0.0046$ NLL. No equivalence margin establishes statistical equality.
+ \item \emph{Reverse NLL Reduction Across Controls:} 12\% Intersect Bidir lowers Reverse prompt-reconstruction NLL from 2.9431 (PPL 18.97) $\to$ 0.8381 (PPL 2.31)---an $8.21\times$ perplexity reduction vs.\ Base and a $6.90\times$ reduction vs.\ Forward-Only (NLL 2.7697, PPL 15.95). Forward-only training on the same 12\% mask lowered reverse NLL from 2.9431 to 2.7277 (a decrease of 0.2154); joint training lowered it further to 0.8381 (an additional decrease of 1.8896). No full factorial test establishes strict joint necessity.
+ \item \textbf{Improved General Retention:} Rather than degrading held-out general text, 12\% Intersect Bidir \emph{improves} general Retention NLL from 1.9172 $\to$ 1.6424 ($\Delta = -0.2748$). Private 32-task pass counts are omitted pending public benchmark evaluation.
 \end{enumerate}
 
 \begin{table}[t]
 \centering
-\caption{Controlled 5-way ablation of \texttt{BiCore} at exact 12\% row budget ($41{,}288/344{,}064$ rows) on \texttt{Qwen3-8B} $\to$ \texttt{Qwen3-1.7B} (Experiment~1, A100-40GB, 967.57~s). 12\% Intersect Bidir achieves an \textbf{$8.21\times$ reverse PPL reduction} ($18.97 \to 2.31$; $6.90\times$ vs.\ Forward-Only), beats 12\% Random on Forward NLL, and improves Retention NLL ($-0.2748$).}
+\caption{Controlled 5-way ablation of \texttt{BiCore} at exact 12\% row budget ($41{,}288/344{,}064$ rows) on \texttt{Qwen3-8B} $\to$ \texttt{Qwen3-1.7B} (Experiment~1, A100-40GB, 967.57~s; raw arm log pending archival re-verification). 12\% Intersect Bidir lowers Reverse NLL to 0.8381 (PPL 2.31; $8.21\times$ below Base); Forward-Only on the same mask lowers Reverse NLL from 2.9431 to 2.7277 ($-0.2154$). Private 32-task column omitted.}
 \label{tab:bicore_12pct_main}
 \small
 \begin{fittable}
-\begin{tabular}{@{}lrrrrrr@{}}
+\begin{tabular}{@{}lrrrrr@{}}
 \toprule
-Configuration (Experiment~1, 12\% Budget) & Fwd NLL & Rev NLL & Rev PPL & Task Pass & Retention NLL ($\Delta$) & Wall (s) \\
+Configuration (Experiment~1, 12\% Budget) & Fwd NLL & Rev NLL & Rev PPL & Retention NLL ($\Delta$) & Wall (s) \\
 \midrule
-Base Student (unadapted) & 0.6594 & 2.9431 & 18.97 & 46.88\% (15/32) & 1.9172 ($+0.0000$) & 80.24 \\
-12\% Random Mask (Fwd) & 0.1936 & 2.8108 & 16.62 & 46.88\% (15/32) & 1.5315 ($-0.3857$) & 105.63 \\
-12\% Forward-Only Mask (Fwd) & \textbf{0.1619} & 2.7697 & 15.95 & 46.88\% (15/32) & \textbf{1.4690 ($-0.4482$)} & 105.54 \\
-12\% Intersect Mask (Fwd-Only) & 0.1652 & 2.7277 & 15.30 & 46.88\% (15/32) & 1.4922 ($-0.4250$) & 104.93 \\
-\textbf{12\% Intersect Mask (Bidir)} & \textbf{0.1665} & \textbf{0.8381} & \textbf{2.31} & \textbf{46.88\% (15/32)} & \textbf{1.6424 ($-0.2748$)} & 128.81 \\
+Base Student (unadapted) & 0.6594 & 2.9431 & 18.97 & 1.9172 ($+0.0000$) & 80.24 \\
+12\% Random Mask (Fwd) & 0.1936 & 2.8108 & 16.62 & 1.5315 ($-0.3857$) & 105.63 \\
+12\% Forward-Only Mask (Fwd) & \textbf{0.1619} & 2.7697 & 15.95 & \textbf{1.4690 ($-0.4482$)} & 105.54 \\
+12\% Intersect Mask (Fwd-Only) & 0.1652 & 2.7277 & 15.30 & 1.4922 ($-0.4250$) & 104.93 \\
+\textbf{12\% Intersect Mask (Bidir)} & \textbf{0.1665} & \textbf{0.8381} & \textbf{2.31} & \textbf{1.6424 ($-0.2748$)} & 128.81 \\
 \bottomrule
 \end{tabular}
 \end{fittable}
 \end{table}
 
-\subsection{Mapping the 2\% Lower Sparsity Floor (Experiment~2)}
+\subsection{2\% Row-Budget Ablation (Experiment~2)}
 
-To determine how far the intersecting core can be compressed before bidirectional capacity saturates, Experiment~2 (A100-40GB, 1,099.92~s, 48 verified-correct Python coding transcripts) shrinks the intersecting mask by $6\times$ down to 2\% of rows and benchmarks it against two $2.5\times$ larger 5\% baselines (Table~\ref{tab:bicore_2pct_floor}):
+To probe bidirectional capacity at tighter row budgets, Experiment~2 (A100-40GB, 1,099.92~s, 48 verified-correct Python coding transcripts) sets the intersecting mask to 2\% of rows (40\% as many rows as the 5\% arms; 98\% inactive; row counts do not fix parameter counts if row widths differ) alongside 5\% Random Bidir and 5\% Forward-Only (Table~\ref{tab:bicore_2pct_floor}):
 \begin{itemize}
- \item \emph{2\% Intersecting Core Beats 5\% Baselines at $2.5\times$ Fewer Tuned Weights:} 2\% Intersect Bidir lowers Forward NLL from $0.6004 \to \mathbf{0.5029}$---beating 5\% Random Bidirectional (0.5146) despite tuning $2.5\times$ fewer parameters---and lowers Reverse NLL from $2.9314 \to \mathbf{2.3549}$---beating 5\% Forward-Only (2.9042) by $-0.5493$ NLL at $2.5\times$ fewer tuned parameters, while preserving 15/32 (46.88\%) task pass.
- \item \emph{Sharp Frontier Between the 2\% Floor and 12\% Sweet Spot:} At 2\% sparsity, total bidirectional parameter capacity is substantially tighter than at 12\% (Experiment~1 Rev NLL 0.8381 vs.\ Experiment~2 2.3549; 5\% Random Bidirectional slightly edges 2\% Intersect on Reverse NLL at 2.2636 vs.\ 2.3549 purely via $2.5\times$ raw row count), and general Retention NLL exhibits mild drift ($1.9172 \to 2.0306$, $+0.1134$, matching 5\% Forward-Only at $+0.1131$). Together, Experiments~1 and~2 establish an explicit sparsity--capacity operating curve (Table~\ref{tab:bicore_frontier}).
+ \item \emph{Mixed Pairwise Comparisons at 2\% of Rows:} At 2\% of rows, Forward NLL was 0.0117 lower than 5\% Random Bidirectional (0.5029 vs.\ 0.5146) and Reverse NLL was 0.5493 lower than 5\% Forward-Only (2.3549 vs.\ 2.9042). Conversely, the 2\% arm trails 5\% Forward-Only by 0.0214 on Forward NLL (0.5029 vs.\ 0.4815) and trails 5\% Random Bidirectional by 0.0913 on Reverse NLL (2.3549 vs.\ 2.2636).
+ \item \emph{Capacity Gap vs.\ 12\% Operating Point:} At 2\% of rows, bidirectional capacity is tighter than at 12\% (Experiment~1 Rev NLL 0.8381 vs.\ Experiment~2 2.3549), and general Retention NLL exhibits mild drift ($1.9172 \to 2.0306$, $+0.1134$, matching 5\% Forward-Only at $+0.1131$). Together, Experiments~1 and~2 trace a measured operating curve without claiming an exact lower limit (Table~\ref{tab:bicore_frontier}).
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{\texttt{BiCore} sparsity-floor ablation across 48 verified-correct Python coding transcripts (Experiment~2, A100-40GB, 1,099.92~s). Tuning strictly 2\% intersecting rows beats 5\% Random Bidirectional on Forward NLL (0.5029 vs.\ 0.5146) and beats 5\% Forward-Only on Reverse NLL (2.3549 vs.\ 2.9042) with $2.5\times$ fewer tuned weights, cleanly mapping the lower floor beneath Experiment~1's 12\% sweet spot.}
+\caption{\texttt{BiCore} 2\% row-budget ablation across 48 verified-correct Python coding transcripts (Experiment~2, A100-40GB, 1,099.92~s). At 2\% of rows (40\% as many rows as 5\% arms; 98\% inactive), Forward NLL is 0.0117 lower than 5\% Random and Reverse NLL is 0.5493 lower than 5\% Forward-Only, while trailing each control on its primary metric (private 32-task column omitted).}
 \label{tab:bicore_2pct_floor}
 \small
 \begin{fittable}
-\begin{tabular}{@{}lrrrrrr@{}}
+\begin{tabular}{@{}lcrrrr@{}}
 \toprule
-Configuration (Experiment~2, 2\% vs.\ 5\%) & Budget & Fwd NLL & Rev NLL & Task Pass & Retention NLL ($\Delta$) & Wall (s) \\
+Configuration (Experiment~2, 2\% vs.\ 5\%) & Row \% & Fwd NLL & Rev NLL & Retention NLL ($\Delta$) & Wall (s) \\
 \midrule
-Base Student (unadapted) & 0\% & 0.6004 & 2.9314 & 46.88\% (15/32) & 1.9172 ($+0.0000$) & 82.77 \\
-5\% Random Mask (Bidir) & 5\% & 0.5146 & \textbf{2.2636} & 46.88\% (15/32) & \textbf{1.9411 ($+0.0239$)} & 199.47 \\
-5\% Forward-Only Mask (Fwd) & 5\% & \textbf{0.4815} & 2.9042 & 46.88\% (15/32) & 2.0303 ($+0.1131$) & 144.47 \\
-\textbf{2\% Intersect Mask (Bidir)} & \textbf{2\%} & \textbf{0.5029} & \textbf{2.3549} & \textbf{46.88\% (15/32)} & 2.0306 ($+0.1134$) & 200.17 \\
+Base Student (unadapted) & 0\% & 0.6004 & 2.9314 & 1.9172 ($+0.0000$) & 82.77 \\
+5\% Random Mask (Bidir) & 5\% & 0.5146 & \textbf{2.2636} & \textbf{1.9411 ($+0.0239$)} & 199.47 \\
+5\% Forward-Only Mask (Fwd) & 5\% & \textbf{0.4815} & 2.9042 & 2.0303 ($+0.1131$) & 144.47 \\
+\textbf{2\% Intersect Mask (Bidir)} & \textbf{2\%} & \textbf{0.5029} & \textbf{2.3549} & 2.0306 ($+0.1134$) & 200.17 \\
 \bottomrule
 \end{tabular}
 \end{fittable}
@@ -210,12 +210,12 @@ Base Student (unadapted) & 0\% & 0.6004 & 2.9314 & 46.88\% (15/32) & 1.9172 ($+0
 The same intersecting-circuit principle generalizes cleanly from dense row selection (\texttt{BiCore}) to sparse MoE expert routing, summarized alongside the dense frontier in Table~\ref{tab:bicore_frontier}.
 Intersecting top routed experts across verifiable reasoning domains in 40-layer \texttt{Qwen4-35B-A3B} (10,240 total routed experts) isolates a 128-expert (1.25\%) load-bearing core.
 Zero-transfer cross-architecture audits confirm that 71/128 ($8.88\times$ random expectation) of CUDA-discovered experts land in Apple Metal's top-16 per layer, with Layer~19's top-3 CUDA experts landing at exact Metal Rank \#1, \#2, and \#3 on a 16~GB Mac Mini M4.
-Suppressing those 128 experts ($-3.00$ logit knockout) degrades accuracy against the unmodified baseline (80 prompts, exact McNemar $p = 0.00443$) and induces a $6.73\times$ CUDA (Wilcoxon $p < 10^{-12}$) and $4.49\times$ Metal latency blowup plus lower coding pass rate ($23/40$ vs.\ $33/40$; overall 80-prompt McNemar vs.\ matched random knockout $p = 0.424$).
-In production serving inside Haro Engine, non-invasive VRAM residency pinning of those exact 128 experts cuts tight-VRAM wall time by $-20.3\%$ on a 250.00~W RTX~3090 and lifts VRAM hit rate by $+52.9\%$ relative (20/20 bit-exact) on an 80.00~W Laptop RTX~4090 with 0~MiB overhead---while our placebo control cleanly falsified naive $+0.30$ additive logit boosting ($p = 1.0$).
+Suppressing those 128 experts ($-3.00$ logit knockout) induces a $6.73\times$ CUDA latency blowup vs.\ matched random knockout (4,689.5 vs.\ 697.1~ms, Wilcoxon $p < 10^{-12}$) and a $4.49\times$ Metal latency blowup vs.\ unmodified control (6,780.5 vs.\ 1,509.1~ms; internal task-accuracy and coding knockout pass counts are omitted pending public-benchmark evaluation).
+In production serving inside Haro Engine, non-invasive VRAM residency pinning of those exact 128 experts cuts tight-VRAM wall time by $-20.3\%$ on a 250.00~W RTX~3090 and lifts VRAM hit rate by $+52.9\%$ relative (20/20 bit-exact numerical parity) on an 80.00~W Laptop RTX~4090 with 0~MiB overhead---while our placebo control cleanly falsified naive $+0.30$ additive logit boosting ($p = 1.0$).
 
 \begin{table}[t]
 \centering
-\caption{Unified operating frontier for intersecting sub-circuits across dense \texttt{BiCore} distillation (Experiment~2 2\% floor vs.\ Experiment~1 12\% sweet spot) and sparse MoE routing (1.25\% hardware circuit pinning across CUDA and Apple Metal).}
+\caption{Unified operating frontier for intersecting sub-circuits across dense \texttt{BiCore} distillation (Experiment~2 2\% row budget vs.\ Experiment~1 12\% sweet spot) and sparse MoE routing (1.25\% hardware circuit pinning across CUDA and Apple Metal).}
 \label{tab:bicore_frontier}
 \small
 \begin{fittable}
@@ -223,9 +223,9 @@ In production serving inside Haro Engine, non-invasive VRAM residency pinning of
 \toprule
 Regime & Core \% & Fwd Gain & Rev Gain & Retention Drift & Causal Control & Status \\
 \midrule
-Dense \texttt{BiCore} (Exp.~2) & 2.0\% & $-0.0975$ & $-0.5765$ & $+0.1134$ (mild) & Beats 5\% Rand Fwd / 5\% Fwd Rev & Lower Floor \\
-\textbf{Dense \texttt{BiCore} (Exp.~1)} & \textbf{12.0\%} & \textbf{$-0.4929$} & \textbf{$-2.1050$ ($8.21\times$)} & \textbf{$-0.2748$ (0 forget)} & \textbf{Beats 12\% Rand \& Intersect Fwd} & \textbf{Sweet Spot} \\
-Sparse MoE Circuit (Pin) & 1.25\% & 20/20 exact & --- & 0.0 logit shift & $-3.0$ vs.\ base $p=0.00443$ ($6.73\times$ wall vs.\ rand) & Live Systems \\
+Dense \texttt{BiCore} (Exp.~2) & 2.0\% & $-0.0975$ & $-0.5765$ & $+0.1134$ (mild) & $-0.0117$ vs.\ 5\% Rand Fwd / $-0.5493$ vs.\ 5\% Fwd Rev & 2\% Budget \\
+\textbf{Dense \texttt{BiCore} (Exp.~1)} & \textbf{12.0\%} & \textbf{$-0.4929$} & \textbf{$-2.1050$ ($8.21\times$)} & \textbf{$-0.2748$ (0 forget)} & \textbf{Beats 12\% Rand Fwd; same-mask Fwd-only $-0.2154$ rev.} & \textbf{Sweet Spot} \\
+Sparse MoE Circuit (Pin) & 1.25\% & 20/20 parity & --- & 0.0 logit shift & $6.73\times$ vs.\ rand (CUDA) / $4.49\times$ vs.\ ctrl (Metal) & Live Systems \\
 \bottomrule
 \end{tabular}
 \end{fittable}
@@ -250,12 +250,12 @@ Classical knowledge distillation~\cite{hinton2015distilling} transfers teacher d
 Pairing dense \texttt{BiCore} row selection with sparse intersecting-expert pinning connects parameter-level bidirectional training directly to zero-distortion consumer inference.
 
 % ==============================================================================
-\section{Honest Limitations and Future Work}
+\section{Limitations and Future Work}
 \label{sec:limitations}
 % ==============================================================================
 
 \begin{enumerate}
- \item \textbf{Unchanged Discrete Greedy Task Pass Under Compact Budgets:} Across both Experiments~1 and~2, discrete 32-task greedy pass stayed flat at 46.88\% (15/32) despite large NLL/PPL improvements ($8.21\times$ reverse PPL reduction at 12\% and consistent NLL reductions at 2\%). Scaling verified-correct teacher transcripts from $n = 48$ to $n \ge 1{,}000$ multi-step coding/math traces is required to test whether bidirectional intersecting adaptation translates probabilistic gains into higher discrete Pass@1.
+ \item \textbf{Public-Benchmark Evaluation Needed:} Private 32-task pass counts from Experiments~1 and~2 are omitted from this public version. Scaling verified-correct teacher transcripts from $n = 48$ to $n \ge 1{,}000$ multi-step traces and evaluating on identified public benchmarks is required to test whether bidirectional intersecting adaptation improves downstream Pass@1.
  \item \textbf{Sparsity Sweep Granularity:} Current results anchor $k \in \{2\%, 12\%\}$ cleanly against 5\% and 12\% controls; intermediate budgets ($k \in \{4\%, 6\%, 8\%\}$) will pinpoint the exact retention knee where retention drift crosses from $+0.11$ to negative.
  \item \emph{Scale Generalization Beyond 1.7B:} Both dense \texttt{BiCore} runs distilled \texttt{Qwen3-8B} into \texttt{Qwen3-1.7B}. Evaluating \texttt{BiCore} on 7B--35B dense and MoE students (including combining row-level \texttt{BiCore} updates with 2.125-bpw \texttt{MIH1} progressive residuals) is queued next.
  \item \emph{Optional Dual-Basis Storage Extension and Formal Mask Accounting:} Alongside our empirical row-mask distillation, our standalone Apache-2.0 \texttt{Init}-only Lean~4.36.0 proof appendix (90 zero-sorry theorems and 125 mutation refutations across five modules, verified via \texttt{leanchecker}) includes \texttt{BiCore.lean}, verifying exact non-interference on frozen rows outside $M_{\text{inter}}$ and formalizing an optional dual-basis storage representation for selected rows: charging two shared bases once plus per-row coefficients, a basis tag, and byte-rounded residuals, paired with a monotone baseline-fallback rule that accepts an alternative only when its measured score strictly improves over baseline. This storage model covers exact byte accounting and non-degradation for a fixed candidate set without claiming training convergence or unseen-data generalization.
@@ -268,7 +268,7 @@ Pairing dense \texttt{BiCore} row selection with sparse intersecting-expert pinn
 
 \texttt{BiCore} establishes that intersecting forward and reverse gradient sensitivities ($S_{\text{fwd}} \cap S_{\text{rev}}$) isolates a compact, high-leverage bidirectional core inside pretrained language models (22.94\% top-12\% Jaccard overlap, $3.59\times$ above random chance).
 Adapting strictly this 12\% core under joint forward--reverse distillation (Experiment~1) slashes Reverse prompt-reconstruction perplexity $8.21\times$ vs.\ base ($6.90\times$ vs.\ Forward-Only) while beating 12\% Random on Forward NLL (0.1665 vs.\ 0.1936) and \emph{improving} general Retention NLL ($1.9172 \to 1.6424$).
-Shrinking the core to just 2\% (Experiment~2) still beats 5\% baselines at $2.5\times$ fewer tuned rows while revealing the exact 2\% lower capacity floor beneath the 12\% sweet spot.
+At 2\% of rows (Experiment~2, 40\% as many rows as the 5\% arms; 98\% inactive), Forward NLL is 0.0117 lower than 5\% Random and Reverse NLL is 0.5493 lower than 5\% Forward-Only, while trailing 5\% Forward-Only on Forward NLL ($+0.0214$) and 5\% Random on Reverse NLL ($+0.0913$).
 Together with our cross-architecture sparse MoE circuit pinning, \texttt{BiCore} points toward a unified principle: intersecting sensitivity across dual tasks or directions identifies the exact minimal sub-circuits worth adapting or pinning.
 
 \bibliographystyle{plain}

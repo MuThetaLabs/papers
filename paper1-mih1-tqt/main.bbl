@@ -36,11 +36,6 @@ Qiang, Yang, Rong, and Gu.
   4}.
 \newblock {\em arXiv preprint arXiv:2612.05654}, 2026.
 
-\bibitem{strata}
-{Strata Contributors}.
-\newblock Strata: Open-source {MoE} serving engine ({MIT}).
-\newblock Open-source serving engine baseline, 2026.
-
 \bibitem{tqllm2026}
 David~Y. Tan and contributors.
 \newblock {tqLLM}: Trellis-quantized {LLM} inference ({Apache-2.0}).

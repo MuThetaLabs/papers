@@ -46,11 +46,6 @@ Ruoyu Qin, Zheming Li, Weiran He, Mingxing Zhang, Yongwei Wu, Weimin Zheng, and
 \newblock {HiCache}: Hierarchical radix {KV}-cache offloading.
 \newblock Open-source serving architecture, 2025.
 
-\bibitem{strata}
-{Strata Contributors}.
-\newblock Strata: Open-source {MoE} serving engine ({MIT}).
-\newblock Open-source serving engine baseline, 2026.
-
 \bibitem{tenorio2026bicore}
 Marco~P. Tenorio-Esparza.
 \newblock {BiCore}: Bidirectional intersecting-weight distillation for
@@ -61,12 +56,6 @@ Marco~P. Tenorio-Esparza.
 Marco~P. Tenorio-Esparza.
 \newblock {MIH1} and {TQT}: Zero-{LUT} trellis quantization with mechanized
   {Lean~4} verification across {35B} to {1.1T} {MoE} models, December 2026.
-
-\bibitem{tenorio2026gearboxes}
-Marco~P. Tenorio-Esparza.
-\newblock Representation gearboxes: Cross-architecture {MoE} routing shafts,
-  circuit-aware {VRAM} pinning, upgrade porting, and automatic transmission
-  across model families, December 2026.
 
 \bibitem{tenorio2026splatkv}
 Marco~P. Tenorio-Esparza.

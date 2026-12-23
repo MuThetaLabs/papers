@@ -1,0 +1,524 @@
+{
+  "status": "PASS",
+  "timestamp_utc": "2026-12-22T22:45:43.578964+00:00",
+  "module": "RankOneTree",
+  "lean_version": "Lean (version 4.36.0, x86_64-w64-windows-gnu, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)",
+  "imports": [
+    "Init"
+  ],
+  "limits": {
+    "cpu_only": true,
+    "threads": 1,
+    "omp_num_threads": 1,
+    "lean_num_threads": 1,
+    "lean_memory_MB": 1536,
+    "gpu_calls": 0,
+    "ssh_calls": 0,
+    "cost_usd": 0,
+    "engine_edits": 0
+  },
+  "text_sha256": {
+    "RankOneTree.lean": "3407f4ae04717767b370eb09f4aec8558ae35b5d0f145580e869aa406a175a3f",
+    "SUMMARY.md": "74c2fbd26e846b1660136beb585361ac9e2ea6c319db5f7e98972491b4189396"
+  },
+  "counts": {
+    "named_source_declarations": 58,
+    "theorems": 23,
+    "by_group": {
+      "structure": 3,
+      "def": 30,
+      "substantive": 14,
+      "abbrev": 2,
+      "arithmetic": 4,
+      "negative": 5
+    },
+    "axiom_free_theorems": 3,
+    "non_theorem_declarations": 35,
+    "inverted_claims_rejected": 6,
+    "excluded": "Generated declarations"
+  },
+  "axiom_audit": {
+    "theorems_checked": 23,
+    "declarations_checked": 58,
+    "union": [
+      "Quot.sound",
+      "propext"
+    ],
+    "custom_axioms": 0,
+    "sorryAx": 0,
+    "choice": 0,
+    "admit": 0
+  },
+  "build": {
+    "command": "lean -j1 -M1536 -o RankOneTree.olean RankOneTree.lean",
+    "exit_code": 0,
+    "warnings": 0,
+    "stdout": "'DeltaTree.ancestor_link' depends on axioms: [Quot.sound]\n'DeltaTree.dot_affine' depends on axioms: [propext]\n'DeltaTree.weighted_scale' depends on axioms: [propext]\n'DeltaTree.expansion_cons' depends on axioms: [propext]\n'DeltaTree.assemble_cons' depends on axioms: [propext, Quot.sound]\n'DeltaTree.gram_action' depends on axioms: [propext, Quot.sound]\n'DeltaTree.state_rank1_decomposition' depends on axioms: [propext, Quot.sound]\n'DeltaTree.shared_ancestor_log' depends on axioms: [Quot.sound]\n'DeltaTree.output_equivalence_and_u_recursion' depends on axioms: [propext, Quot.sound]\n'DeltaTree.zero_alpha_reset_division_free' depends on axioms: [propext, Quot.sound]\n'DeltaTree.winning_branch_commit_equivalence' depends on axioms: [propext, Quot.sound]\n'DeltaTree.walk_truncate' depends on axioms: [propext]\n'DeltaTree.short_conv_ancestor_pointer_equivalence' depends on axioms: [propext, Quot.sound]\n'DeltaTree.parent_word_bound' depends on axioms: [propext]\n'DeltaTree.exact_memory_reduction_bounds' depends on axioms: [propext]\n'DeltaTree.head128_exact' does not depend on any axioms\n'DeltaTree.capacity_24GiB' depends on axioms: [propext]\n'DeltaTree.payload_512' does not depend on any axioms\n'DeltaTree.Examples.reject_missing_gram' depends on axioms: [propext]\n'DeltaTree.Examples.reject_missing_decay' depends on axioms: [propext]\n'DeltaTree.Examples.reject_prefix_division' depends on axioms: [propext]\n'DeltaTree.Examples.reject_any_prefix_recovery' does not depend on any axioms\n'DeltaTree.Examples.reject_wrong_parent' depends on axioms: [propext]"
+  },
+  "replay": {
+    "command": "leanchecker -v RankOneTree",
+    "exit_code": 0,
+    "stdout": "replaying RankOneTree",
+    "compiled_modules": 1,
+    "replayed_modules": 1
+  },
+  "additional_checks": {
+    "command": "lean -j1 -M1536 --stdin",
+    "stdin": "import RankOneTree\n#print axioms DeltaTree.Tree\n#print axioms DeltaTree.ancestors\n#print axioms DeltaTree.prior\n#print axioms DeltaTree.Vec\n#print axioms DeltaTree.Mat\n#print axioms DeltaTree.Step\n#print axioms DeltaTree.Entry\n#print axioms DeltaTree.dotOn\n#print axioms DeltaTree.dot\n#print axioms DeltaTree.mv\n#print axioms DeltaTree.updateVector\n#print axioms DeltaTree.updateMatrix\n#print axioms DeltaTree.dense\n#print axioms DeltaTree.weighted\n#print axioms DeltaTree.expansion\n#print axioms DeltaTree.assemble\n#print axioms DeltaTree.gram\n#print axioms DeltaTree.encode\n#print axioms DeltaTree.build\n#print axioms DeltaTree.record\n#print axioms DeltaTree.writes\n#print axioms DeltaTree.cloneWindow\n#print axioms DeltaTree.walk\n#print axioms DeltaTree.parentCode\n#print axioms DeltaTree.cloneBytes\n#print axioms DeltaTree.logBytes\n#print axioms DeltaTree.mixedBytes\n#print axioms DeltaTree.uBytes\n#print axioms DeltaTree.MiB\n#print axioms DeltaTree.payload\n#print axioms DeltaTree.Examples.origin\n#print axioms DeltaTree.Examples.pulse\n#print axioms DeltaTree.Examples.fork\n#print axioms DeltaTree.Examples.chain\n#print axioms DeltaTree.Examples.branchInput\n",
+    "exit_code": 0,
+    "stdout": "'DeltaTree.Tree' does not depend on any axioms\n'DeltaTree.ancestors' does not depend on any axioms\n'DeltaTree.prior' does not depend on any axioms\n'DeltaTree.Vec' does not depend on any axioms\n'DeltaTree.Mat' does not depend on any axioms\n'DeltaTree.Step' does not depend on any axioms\n'DeltaTree.Entry' does not depend on any axioms\n'DeltaTree.dotOn' does not depend on any axioms\n'DeltaTree.dot' does not depend on any axioms\n'DeltaTree.mv' does not depend on any axioms\n'DeltaTree.updateVector' does not depend on any axioms\n'DeltaTree.updateMatrix' does not depend on any axioms\n'DeltaTree.dense' does not depend on any axioms\n'DeltaTree.weighted' does not depend on any axioms\n'DeltaTree.expansion' does not depend on any axioms\n'DeltaTree.assemble' does not depend on any axioms\n'DeltaTree.gram' does not depend on any axioms\n'DeltaTree.encode' does not depend on any axioms\n'DeltaTree.build' does not depend on any axioms\n'DeltaTree.record' does not depend on any axioms\n'DeltaTree.writes' does not depend on any axioms\n'DeltaTree.cloneWindow' does not depend on any axioms\n'DeltaTree.walk' does not depend on any axioms\n'DeltaTree.parentCode' does not depend on any axioms\n'DeltaTree.cloneBytes' does not depend on any axioms\n'DeltaTree.logBytes' does not depend on any axioms\n'DeltaTree.mixedBytes' does not depend on any axioms\n'DeltaTree.uBytes' does not depend on any axioms\n'DeltaTree.MiB' does not depend on any axioms\n'DeltaTree.payload' does not depend on any axioms\n'DeltaTree.Examples.origin' does not depend on any axioms\n'DeltaTree.Examples.pulse' does not depend on any axioms\n'DeltaTree.Examples.fork' depends on axioms: [propext]\n'DeltaTree.Examples.chain' depends on axioms: [propext]\n'DeltaTree.Examples.branchInput' does not depend on any axioms"
+  },
+  "declarations": {
+    "DeltaTree.Tree": {
+      "kind": "structure",
+      "line": 21,
+      "group": "structure",
+      "axioms": []
+    },
+    "DeltaTree.ancestors": {
+      "kind": "def",
+      "line": 28,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.prior": {
+      "kind": "def",
+      "line": 35,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.ancestor_link": {
+      "kind": "theorem",
+      "line": 40,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound"
+      ]
+    },
+    "DeltaTree.Vec": {
+      "kind": "abbrev",
+      "line": 49,
+      "group": "abbrev",
+      "axioms": []
+    },
+    "DeltaTree.Mat": {
+      "kind": "abbrev",
+      "line": 50,
+      "group": "abbrev",
+      "axioms": []
+    },
+    "DeltaTree.Step": {
+      "kind": "structure",
+      "line": 52,
+      "group": "structure",
+      "axioms": []
+    },
+    "DeltaTree.Entry": {
+      "kind": "structure",
+      "line": 60,
+      "group": "structure",
+      "axioms": []
+    },
+    "DeltaTree.dotOn": {
+      "kind": "def",
+      "line": 68,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.dot": {
+      "kind": "def",
+      "line": 72,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.mv": {
+      "kind": "def",
+      "line": 73,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.dot_affine": {
+      "kind": "theorem",
+      "line": 75,
+      "group": "substantive",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.updateVector": {
+      "kind": "def",
+      "line": 86,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.updateMatrix": {
+      "kind": "def",
+      "line": 89,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.dense": {
+      "kind": "def",
+      "line": 93,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.weighted": {
+      "kind": "def",
+      "line": 101,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.weighted_scale": {
+      "kind": "theorem",
+      "line": 105,
+      "group": "substantive",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.expansion": {
+      "kind": "def",
+      "line": 112,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.expansion_cons": {
+      "kind": "theorem",
+      "line": 115,
+      "group": "substantive",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.assemble": {
+      "kind": "def",
+      "line": 124,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.gram": {
+      "kind": "def",
+      "line": 128,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.assemble_cons": {
+      "kind": "theorem",
+      "line": 131,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.gram_action": {
+      "kind": "theorem",
+      "line": 136,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.encode": {
+      "kind": "def",
+      "line": 154,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.build": {
+      "kind": "def",
+      "line": 158,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.state_rank1_decomposition": {
+      "kind": "theorem",
+      "line": 166,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.record": {
+      "kind": "def",
+      "line": 177,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.shared_ancestor_log": {
+      "kind": "theorem",
+      "line": 181,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound"
+      ]
+    },
+    "DeltaTree.output_equivalence_and_u_recursion": {
+      "kind": "theorem",
+      "line": 195,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.zero_alpha_reset_division_free": {
+      "kind": "theorem",
+      "line": 216,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.writes": {
+      "kind": "def",
+      "line": 232,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.winning_branch_commit_equivalence": {
+      "kind": "theorem",
+      "line": 238,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.cloneWindow": {
+      "kind": "def",
+      "line": 256,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.walk": {
+      "kind": "def",
+      "line": 265,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.walk_truncate": {
+      "kind": "theorem",
+      "line": 271,
+      "group": "substantive",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.short_conv_ancestor_pointer_equivalence": {
+      "kind": "theorem",
+      "line": 283,
+      "group": "substantive",
+      "axioms": [
+        "Quot.sound",
+        "propext"
+      ]
+    },
+    "DeltaTree.parentCode": {
+      "kind": "def",
+      "line": 302,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.parent_word_bound": {
+      "kind": "theorem",
+      "line": 306,
+      "group": "substantive",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.cloneBytes": {
+      "kind": "def",
+      "line": 323,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.logBytes": {
+      "kind": "def",
+      "line": 324,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.mixedBytes": {
+      "kind": "def",
+      "line": 325,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.uBytes": {
+      "kind": "def",
+      "line": 326,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.MiB": {
+      "kind": "def",
+      "line": 327,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.payload": {
+      "kind": "def",
+      "line": 328,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.exact_memory_reduction_bounds": {
+      "kind": "theorem",
+      "line": 332,
+      "group": "arithmetic",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.head128_exact": {
+      "kind": "theorem",
+      "line": 344,
+      "group": "arithmetic",
+      "axioms": []
+    },
+    "DeltaTree.capacity_24GiB": {
+      "kind": "theorem",
+      "line": 353,
+      "group": "arithmetic",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.payload_512": {
+      "kind": "theorem",
+      "line": 360,
+      "group": "arithmetic",
+      "axioms": []
+    },
+    "DeltaTree.Examples.origin": {
+      "kind": "def",
+      "line": 370,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.Examples.pulse": {
+      "kind": "def",
+      "line": 372,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.Examples.reject_missing_gram": {
+      "kind": "theorem",
+      "line": 376,
+      "group": "negative",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.Examples.reject_missing_decay": {
+      "kind": "theorem",
+      "line": 384,
+      "group": "negative",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.Examples.reject_prefix_division": {
+      "kind": "theorem",
+      "line": 395,
+      "group": "negative",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.Examples.reject_any_prefix_recovery": {
+      "kind": "theorem",
+      "line": 405,
+      "group": "negative",
+      "axioms": []
+    },
+    "DeltaTree.Examples.fork": {
+      "kind": "def",
+      "line": 412,
+      "group": "def",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.Examples.chain": {
+      "kind": "def",
+      "line": 415,
+      "group": "def",
+      "axioms": [
+        "propext"
+      ]
+    },
+    "DeltaTree.Examples.branchInput": {
+      "kind": "def",
+      "line": 419,
+      "group": "def",
+      "axioms": []
+    },
+    "DeltaTree.Examples.reject_wrong_parent": {
+      "kind": "theorem",
+      "line": 423,
+      "group": "negative",
+      "axioms": [
+        "propext"
+      ]
+    }
+  },
+  "negative_controls": {
+    "command": "lean -j1 -M1536 --stdin",
+    "stdin": "import RankOneTree\nopen DeltaTree DeltaTree.Examples\n\nexample :\n    let x := pulse 1 1 5\n    let es := build origin [pulse 1 1 2]\n    (encode origin x es).u 0 = updateVector x (mv origin x.k) 0 := by decide +kernel\n\nexample :\n    let a := encode origin (pulse 1 1 2) []\n    let b := encode origin (pulse 3 0 0) [a]\n    assemble origin [b,a] 0 0 = a.u 0 * a.k 0 + b.u 0 * b.k 0 := by decide +kernel\n\nexample :\n    let r : Entry 1 Int := ⟨0, fun _ => 2, fun _ => 1⟩\n    let a : Entry 1 Int := ⟨3, fun _ => 0, fun _ => 1⟩\n    assemble (fun _ _ => 7) [a,r] 0 0 =\n      (a.alpha * r.alpha / r.alpha) * r.u 0 * r.k 0 := by decide +kernel\n\nexample :\n    let recover := fun (_ _ : Int) => (3 : Int)\n    recover (3 * 0) 0 = 3 ∧ recover (4 * 0) 0 = 4 := by decide +kernel\n\nexample :\n    let score := fun (t : Tree 3) =>\n      gram origin ((ancestors t 2).map (record t origin branchInput)) (branchInput 2).q 0\n    score fork = score chain := by\n  dsimp only\n  rw [shared_ancestor_log, shared_ancestor_log,\n      show ancestors fork 2 = [2, 0] by decide +kernel,\n      show ancestors chain 2 = [2, 1, 0] by decide +kernel]\n  decide +kernel\n\nexample : walk fork Fin.val [7, 8, 9] 4 (some 2) =\n          walk chain Fin.val [7, 8, 9] 4 (some 2) := by decide +kernel\n",
+    "expected_exit": 1,
+    "observed_exit": 1,
+    "rejected_lines": [
+      7,
+      12,
+      18,
+      22,
+      32,
+      35
+    ],
+    "diagnostics": "<stdin>:7:70: error: Tactic `decide` proved that the proposition\n  let x := pulse 1 1 5;\n  let es := build origin [pulse 1 1 2];\n  (encode origin x es).u 0 = updateVector x (mv origin x.k) 0\nis false\n<stdin>:12:68: error: Tactic `decide` proved that the proposition\n  let a := encode origin (pulse 1 1 2) [];\n  let b := encode origin (pulse 3 0 0) [a];\n  assemble origin [b, a] 0 0 = a.u 0 * a.k 0 + b.u 0 * b.k 0\nis false\n<stdin>:18:58: error: Tactic `decide` proved that the proposition\n  let r := { alpha := 0, u := fun x => 2, k := fun x => 1 };\n  let a := { alpha := 3, u := fun x => 0, k := fun x => 1 };\n  assemble (fun x x_1 => 7) [a, r] 0 0 = a.alpha * r.alpha / r.alpha * r.u 0 * r.k 0\nis false\n<stdin>:22:56: error: Tactic `decide` proved that the proposition\n  let recover := fun x x_1 => 3;\n  recover (3 * 0) 0 = 3 ∧ recover (4 * 0) 0 = 4\nis false\n<stdin>:32:2: error: Tactic `decide` proved that the proposition\n  gram origin (build origin (List.map branchInput [2, 0])) (branchInput 2).q 0 =\n    gram origin (build origin (List.map branchInput [2, 1, 0])) (branchInput 2).q 0\nis false\n<stdin>:35:56: error: Tactic `decide` proved that the proposition\n  walk fork Fin.val [7, 8, 9] 4 (some 2) = walk chain Fin.val [7, 8, 9] 4 (some 2)\nis false"
+  },
+  "integer_cross_check": {
+    "layers": 30,
+    "heads": 32,
+    "dimension": 128,
+    "capacity_bytes": 25769803776,
+    "payloads": {
+      "fp32_clone": {
+        "bytes_per_head": 65536,
+        "bytes_per_node": 62914560,
+        "bytes_512": 32212254720,
+        "MiB_512": 30720.0,
+        "max_nodes_payload_only": 409
+      },
+      "fp32_log": {
+        "bytes_per_head": 1028,
+        "bytes_per_node": 986880,
+        "bytes_512": 505282560,
+        "MiB_512": 481.875,
+        "max_nodes_payload_only": 26112
+      },
+      "mixed_log": {
+        "bytes_per_head": 516,
+        "bytes_per_node": 495360,
+        "bytes_512": 253624320,
+        "MiB_512": 241.875,
+        "max_nodes_payload_only": 52022
+      },
+      "u_only": {
+        "bytes_per_head": 512,
+        "bytes_per_node": 491520,
+        "bytes_512": 251658240,
+        "MiB_512": 240.0,
+        "max_nodes_payload_only": 52428
+      }
+    }
+  },
+  "scope": "Exact ring identities and logical write counts. Storage sizes exclude metadata, roots, scratch and all unrelated allocations. No floating-point or runtime equivalence tested."
+}

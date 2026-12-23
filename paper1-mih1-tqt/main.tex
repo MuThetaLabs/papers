@@ -26,7 +26,7 @@ MuTheta Lab\\
 Sub-3-bit quantization of Mixture-of-Experts (MoE) language models often preserves short-context perplexity while silently degrading multi-turn coding agents, long-context retrieval, and multimodal vision.
 We introduce TQT (table-free trellis quantization) and the MIH1 progressive binary container, an open-source weight and KV-cache codec built for consumer GPUs and unified-memory silicon.
 TQT decodes routed expert weights strictly in ALU registers without lookup tables, clamps every block scale to finite floating-point bounds, locks non-routed spines and vision towers in untouched BF16/FP16, and layers progressive Gaussian Lloyd-Max residual planes over a single 2.125-bit base bitstream.
-On full-model Apple~M4 streaming, eliminating lookup tables avoids cache-line thrashing that cuts codebook-LUT throughput by up to 28\% despite an isolated microbenchmark win.
+In tested full-model Apple~M4 configurations, the 64~KiB codebook-LUT variant ran 10.7\% to 27.9\% slower than zero-LUT decoding despite an isolated microbenchmark win (tile and preload settings also differed).
 All 24 decode and fused-GEMV theorems are machine-checked in Lean~4 with zero \texttt{sorry}, and across four MoE architectures from 35B to 1.1T parameters, TQT collapses onto a universal rate-distortion curve within 0.012~dB.
 In a 111-call pilot covering 37 public items, the 3.125-bit pack scored 83.93\% versus 78.69\% for BF16.
 Equivalence remains unresolved.
@@ -73,7 +73,7 @@ At decode time, a 4-window instruction-level-parallel ALU sequence reconstructs 
 \paragraph{Empirical Proof of Zero-LUT Advantage Under Cold-DRAM Streaming.}
 We directly ablated a compile-time 64~KiB bit-exact \texttt{half2[16384]} codebook LUT (\texttt{HARO\_MIH1\_USE\_LUT=1}) against pure zero-LUT ALU decoding (\texttt{USE\_LUT=0}) on 16~GB Apple M4 unified memory.
 In an isolated 32~MiB single-layer microbench where the 64~KiB table stays resident in L2/SLC, \texttt{LUT=1} beat \texttt{IQ2\_XXS} by $1.52\times$ ($349.1$ vs.\ $529.1\,\mu\text{s}$ at $T=16$).
-However, under real end-to-end 40-layer 7.97~GiB cold-DRAM streaming inside Haro Engine, \texttt{LUT=1} reduced throughput by $-10.7\%$ to $-27.9\%$ across every workload (equivalently $+12.0\%$ to $+38.7\%$ per-token latency overhead: 28.07 vs.\ 36.14~tok/s novel, $-22.3\%$; 51.79 vs.\ 71.82~tok/s code edit, $-27.9\%$; 46.18 vs.\ 51.71~tok/s $C=4$ shared-repo, $-10.7\%$) because random 14-bit LUT gathers across 1,024 cache lines thrash L1/L2 cache lines.
+However, across tested full 40-layer 7.97~GiB Apple~M4 configurations inside Haro Engine, \texttt{LUT=1} ran $-10.7\%$ to $-27.9\%$ slower across every workload (equivalently $+12.0\%$ to $+38.7\%$ per-token latency overhead: 28.07 vs.\ 36.14~tok/s novel, $-22.3\%$; 51.79 vs.\ 71.82~tok/s code edit, $-27.9\%$; 46.18 vs.\ 51.71~tok/s $C=4$ shared-repo, $-10.7\%$); because tile and preload settings also differed, we treat L1/L2 cache thrashing across 1,024 cache lines as a hypothesis pending controlled counters.
 Keeping \texttt{TQT-c2} strictly zero-LUT eliminates that cache thrashing and drives native \texttt{MIH1} to 71.82~tok/s edits and 71.35~tok/s $C=2$ CoW on 16~GB Apple M4 at strictly 0 OS swap-outs.
 This mirrors independent production kernel benchmarking by Oliaro et al.\ (\texttt{FastKernels}~\cite{oliaro2026fastkernels}), who show that isolated kernel speedups ($1.6\times\text{--}6.6\times$) routinely shrink or invert ($\le 1.25\times$, with only 20\% drop-in correctness) under full-model end-to-end serving.
 
@@ -84,8 +84,8 @@ In CUDA (\texttt{sm\_75}--\texttt{sm\_120}) and Apple Metal (\texttt{M4}), our d
 \label{sec:residuals}
 
 Quantizing embeddings, language-model heads, attention/linear-recurrent projections (GDN/QSA/MLA), MoE routers, layer norms, shared experts, or multimodal vision encoders (\texttt{visual.*}) disproportionately damages tool-calling syntax and OCR fidelity.
-Our \texttt{MIH1} recipe locks the entire non-routed spine and vision projector (\texttt{mmproj-BF16.gguf}, 861.0~MiB) in untouched BF16/FP16 and quantizes routed MoE experts exclusively.
-Multi-domain rare-expert AWQ calibration (including $3\times$ \texttt{tool\_json} weighting) raises routed expert calibration coverage to 246.6/256 experts and reduces \texttt{tool\_json} KL by 41.3\%.
+Our \texttt{MIH1} recipe locks the entire non-routed spine and vision projector (\texttt{mmproj-BF16.gguf}, 902,822,144~B / 861.0~MiB on disk) in untouched BF16/FP16 storage and quantizes routed MoE experts exclusively.
+Multi-domain rare-expert AWQ calibration (including $3\times$ \texttt{tool\_json} weighting) reaches 246.6/256 mean routed-expert coverage (matching the unweighted arm; local calibration KL comparisons are omitted from public claims).
 
 Rather than emitting incompatible checkpoints for different RAM/VRAM tiers, a single encoding pass writes the \texttt{MIH1} 512-byte header container with a 2.125-bpw \texttt{TQT-2.125} base slab (7.97~GiB for Qwen4-35B-A3B) plus optional progressive residual planes (\texttt{RES1}, \texttt{RES2-LM}, \texttt{RES3-LM}, \texttt{RES4-LM}) quantized with optimal Gaussian Lloyd-Max centroids per 64-weight group.
 On full 40-layer Qwen4-35B-A3B, replacing uniform residuals with Gaussian Lloyd-Max \texttt{RES2-LM} reduced 40-layer exact KL by 29.1\% ($0.1729 \to 0.1225$) while beating uniform \texttt{RES3} at 3.8~GiB lower RAM footprint.
@@ -169,7 +169,7 @@ Table~\ref{tab:mih42_bf16_pilot} reports all seven arms; the exact BF16 bank sto
 
 The observed difference for \texttt{mih42\_kv6\_ldlq} with \texttt{Mih-MMA ON} was 5.24 percentage points above the BF16 bank (83.93\% vs.\ 78.69\%), with a reported 95\% call-level bootstrap interval (2,000 resamples, seed~0) of $[-1.23, +11.55]$ percentage points (unstratified item-clustered check across 37 clusters: $[-1.07, +11.55]$).
 Compact \texttt{mih42\_kv5\_ldlq} (9.9~GiB) with \texttt{Mih-MMA ON} scored 83.29\% (95\% call-level CI $[-1.71, +10.81]$).
-With no prespecified equivalence margin and a six-arm source verdict of \texttt{FIX}, \emph{this pilot leaves quality equivalence unresolved}, and full-dataset BF16 references remain separate.
+With no prespecified equivalence margin, \emph{equivalence remains unresolved}, and full-dataset BF16 references remain separate.
 Across matched warm turn-2 TTFT pairs (candidate arms carry no corresponding cold timings), enabling \texttt{Mih-MMA} lowers warm TTFT $1.85\times$ on \texttt{kv6} ($324.46 \to 175.20$~ms, \texttt{kv6 ON} vs.\ \texttt{kv6 OFF}, not BF16) and $1.83\times$ on \texttt{kv5} ($325.24 \to 178.00$~ms, \texttt{kv5 ON} vs.\ \texttt{kv5 OFF}).
 On \texttt{GPQA}, the daily \texttt{kv4} arm scored 7/12 versus 10/12 for BF16 (three calls hit the output cap; descriptive two-sided $p=0.453125$ if treated independently, without asserting a causal cap attribution).
 
@@ -227,7 +227,7 @@ On the 250.00~W 24~GB RTX~3090 (28,792 continuous 1-Hz NVML samples across long-
 
 \begin{table}[t]
 \centering
-\caption{Four-tier consumer silicon summary on Qwen4-35B-A3B under strict NVML power and zero-swap envelopes (\texttt{DFlash2 K=8/4} + native \texttt{VXDF}, $\texttt{max\_tokens}=131{,}072$, honest Novel vs.\ Edit decode split).}
+\caption{Four-tier consumer silicon summary on Qwen4-35B-A3B under strict NVML power and zero-swap envelopes (\texttt{DFlash2 K=8/4} + native \texttt{VXDF}, $\texttt{max\_tokens}=131{,}072$, Novel vs.\ Edit decode split).}
 \label{tab:four_tier_silicon}
 \small
 \begin{fittable}
@@ -250,9 +250,51 @@ RTX 2060 12~GB & 125.00~W (0 swap) & 70--103.5 (1.90$\times$ GGUF) & \textbf{250
 To validate mathematical and tool-calling fidelity on full public suites and chart the sub-2-bit and 4-bit offline codec frontier, Table~\ref{tab:external_quant_frontier} reports standardized full-suite public benchmarks on \texttt{Qwen4-35B-A3B} (RTX~PRO~6000 Blackwell, greedy, thinking off, $\texttt{max\_tokens}=131{,}072$, zero timeouts; full-dataset BF16 references remain separate from the 111-call pilot in Table~\ref{tab:mih42_bf16_pilot}, so no full-set retention percentage vs.\ BF16 is claimed yet) alongside controlled offline quantization ablations on \texttt{Qwen1.5-MoE-A2.7B} and \texttt{Qwen3-8B}:
 \begin{itemize}
  \item \emph{Public \texttt{MATH-500}, \texttt{AIME~2025}, and \texttt{BFCL~v4} AST Verification:} In a separate full 500-problem \texttt{HuggingFaceH4/MATH-500} run (public since 2021; comparability only, exact \texttt{math\_verify} grading), \texttt{MIH1 Base} (2.125~bpw zero-LUT) scores 87.0\% at 619.1~tok/s (2 length-capped items) and progressive \texttt{Mih-4.1 Daily} reaches 88.2\% at 509.8~tok/s (0 length-capped). On full \texttt{AIME~2025}, \texttt{Mih-4.1 Daily} reaches 50.0\% (478.8~tok/s) vs.\ 33.3\% for Base (683.6~tok/s); on single-turn \texttt{BFCL~v4} AST (3,641 items), Base reaches 78.0\% Non-Live / 77.4\% Live AST (470.3~tok/s) and \texttt{Mih-4.1 Daily} reaches 69.0\% / 74.2\% (314.7~tok/s).
+ \item \emph{Full 175/175 Official \texttt{LiveCodeBench~v6} (250.00~W RTX~3090, \texttt{kv6\_ldlq} 2.833~bpw):} Using \texttt{DFlash2} drafter weights and Haro Engine verification kernels ($B=1$ greedy \texttt{seed=0}, \texttt{repeat=1}, $\texttt{max\_tokens}=131{,}072$, 240~s timeout, Native BF16 Vision PASS, 0 NVML breaches across 12,498 samples, max 252.3~W, $71.0^\circ\text{C}$, peak 19.72~GiB / 20,195~MiB VRAM, exit 1.0~MiB), \texttt{kv6\_ldlq} solves \textbf{110/175 = 62.86\%} Pass@1 (completed-only: 110/170 = 64.71\%, 97.14\% EOS, 5 timeouts; Easy 43/43 = 100.00\%, Medium 40/52 = 76.92\%, Hard 27/80 = 33.75\%; LeetCode 47/63 = 74.60\%, AtCoder 63/112 = 56.25\%) across 5,727,506 tokens at \textbf{450.80~tok/s} request time (12,705.12~s; 449.75~tok/s full job wall 12,734.88~s; 497.84~tok/s completed-only; matching BF16 reference pending).
+ \item \emph{Full 1,000/1,000 Official \texttt{OCRBench} (250.00~W RTX~3090, \texttt{kv6\_ldlq} 2.833~bpw):} Running \texttt{echo840/OCRBench} (thinking off, $B=1$ greedy \texttt{seed=0}, $\texttt{max\_tokens}=131{,}072$, Native BF16 Vision PASS, 0 breaches across 271 samples, max 251.0~W, $69.0^\circ\text{C}$, peak 19.18~GiB / 19,643~MiB VRAM, exit 1.0~MiB, wall 277.14~s / 4.62~min), \texttt{kv6\_ldlq} reaches 852/1,000 = 85.20\% (772/1,000 = 77.20\% strict exact, 100.0\% EOS, 0 errors, 0.265~s/image, 150.74~ms mean vision prompt time), $+1.40$~pp above Apple~M4 (83.80\%) at $12.5\times$ higher image throughput. Across the 10 official categories: Irregular 50/50, Regular 49/50, Artistic 47/50, Non-Semantic 47/50, Scene VQA 173/200, Digit 43/50, KIE 171/200, Doc VQA 168/200, Handwriting 40/50, HME100k 64/100 (sub-dataset highlights: ChartQA 49/50, ocrVQA 48/50; BF16 ref.\ pending).
+ \item \emph{Full 900/900 Official \texttt{MMMU} Validation (250.00~W RTX~3090, \texttt{kv6\_ldlq} 2.833~bpw):} Evaluating all 30 college subjects of \texttt{MMMU/MMMU} validation (multi-image, thinking on, $B=1$ greedy \texttt{seed=0}, \texttt{repeat=1}, $\texttt{max\_tokens}=\texttt{max\_context}=131{,}072$, \texttt{max\_image\_side\_px=1280}, Native BF16 Vision PASS, 0 breaches across 5,032 samples, max 251.71~W, $71.0^\circ\text{C}$, peak 19.19~GiB / 19,655~MiB VRAM, exit 1.0~MiB), \texttt{kv6\_ldlq} reaches 735/900 = 81.67\% (100.0\% EOS, 0 errors, 1,123,099 tokens, 219.63~tok/s eval wall 5,113.55~s / 218.98~tok/s job wall 5,128.69~s / 85.48~min), $+5.56$~pp above Apple~M4 (76.11\%). Top subjects: Public Health 30/30, Marketing 29/30, Math 29/30, Pharmacy 29/30, Physics 29/30, Economics 28/30; lowest: Diagnostics and Laboratory Medicine 17/30, Electronics 17/30, Music 18/30 (BF16 ref.\ pending).
+ \item \emph{Full 503/503 Official \texttt{LongBench-v2} (250.00~W RTX~3090, \texttt{kv6\_ldlq} 2.833~bpw):} Running \texttt{zai-org/LongBench-v2} (thinking on, $B=1$ greedy \texttt{seed=0}, \texttt{repeat=1}, $\texttt{max\_context}=262{,}144$, \texttt{unbound\_splat\_ctx=32,768}, $\texttt{max\_tokens}=131{,}072$, 300~s timeout, Native BF16 Vision PASS, 0 breaches across 3,568 samples, max 253.16~W, $71.0^\circ\text{C}$, peak 21.87~GiB / 22,399~MiB VRAM, exit 20,753~MiB, \texttt{DFlash2} drafter weights + Haro Engine kernels), \texttt{kv6\_ldlq} scores \textbf{269/503 = 53.48\%} (counting all 63 over-256K HTTP-400 rejections and 10 timeouts as 0; 427/503 = 84.89\% EOS, 99 truncated, 5,318,111 tokens at 198.50~tok/s across 26,791.45~s request time / 3,637.52~s job wall; receipt verdict \texttt{FIX}). By length: Short 120/180 (66.67\%), Medium 122/215 (56.74\%), Long 27/108 (25.00\%). By difficulty: Easy 114/192 (59.38\%), Hard 155/311 (49.84\%). Domains: Long-dialogue 28/39 (71.79\%), Multi-Doc QA 71/125 (56.80\%), Single-Doc QA 99/175 (56.57\%), Long ICL 40/81 (49.38\%), Code Repo 21/50 (42.00\%), Structured Data 10/33 (30.30\%; BF16 ref.\ pending).
  \item \emph{Offline Direct Hadamard-64 5-Trit Codec Encoding ($9.43\times$ PPL Cut) and Block-64 Hadamard ($9.42\times$ KL Cut):} Contrasting against our falsification of rotating \emph{already-rotated} trellis residuals (Table~\ref{tab:h64_falsification}), applying Block-64 Walsh-Hadamard pre-rotation \emph{directly} to unrotated BF16 MoE weights (\texttt{Qwen1.5-MoE-A2.7B}, BF16 PPL 11.19) in offline codec encoding (distinct from online serving repack, which remains quarantined as lossy) before scalar 3-bit or 5-trit encoding produces large fidelity gains: at 1.729~bpw, offline Hadamard-64 5-trit cuts perplexity $9.43\times$ relative to naive online 2-bit$\to$5-trit repacking ($289.64 \to 30.71$ PPL, Top-1 $25.07\% \to 53.79\%$), while at 3.125~bpw Block-64 Hadamard reduces KL divergence $9.42\times$ ($1.6082 \to 0.1707$, PPL $49.09 \to 12.93$, Top-1 $50.05\% \to 81.81\%$).
- \item \emph{1-Pass Ungerboeck \texttt{U64} TCQ Frontier on \texttt{Qwen3-8B} ($20.0\times$ KL Cut to 0.03674):} On \texttt{Qwen3-8B} WikiText-2 (BF16 PPL 13.9659), a fast 1-pass Ungerboeck 64-state trellis quantizer (\texttt{U64} TCQ, 4.003~bpw, 97.9~s) cuts KL divergence $20.0\times$ vs.\ raw unrotated 4-bit to 0.03674 KL and 92.45\% Top-1 agreement (beating single-pass Block-128 GPTQ at 0.05488 KL / 90.33\% Top-1 and randomized-Hadamard Lloyd-Max at 0.04669 KL / 91.33\%). At lower rates, \texttt{U64} TCQ holds 14.71 PPL / 0.1148 KL (87.13\% Top-1) at 3.003~bpw and 17.10 PPL / 0.3801 KL (76.30\% Top-1) at 2.125~bpw. Honestly benchmarking against the published 4.0~bpw block-MSE frontier (0.01480 KL, 96.40\% Top-1), closing the remaining $2.48\times$ KL gap via block-level Hessian/MSE refinement remains an active research milestone.
+ \item \emph{1-Pass Ungerboeck \texttt{U64} TCQ Frontier on \texttt{Qwen3-8B} (0.03674 KL at 4.003~bpw):} On \texttt{Qwen3-8B} WikiText-2 (BF16 PPL 13.9659), a fast 1-pass Ungerboeck 64-state trellis quantizer (\texttt{U64} TCQ, 4.003~bpw, 97.9~s) achieves 0.03674 KL and 92.45\% Top-1 agreement (beating single-pass Block-128 GPTQ at 0.05488 KL / 90.33\% Top-1 and randomized-Hadamard Lloyd-Max at 0.04669 KL / 91.33\%). At lower rates, \texttt{U64} TCQ holds 14.71 PPL / 0.1148 KL (87.13\% Top-1) at 3.003~bpw and 17.10 PPL / 0.3801 KL (76.30\% Top-1) at 2.125~bpw. Benchmarking directly against the published 4.0~bpw block-MSE frontier (0.01480 KL, 96.40\% Top-1), closing the remaining $2.48\times$ KL gap via block-level Hessian/MSE refinement remains an active research milestone.
 \end{itemize}
+
+\paragraph{Expert retention under a common rate budget.}
+Does spending more bits on fewer experts improve language modeling?
+We evaluated all 16 mixture-of-experts layers of OLMoE-1B-7B-0125.
+We used 32 nonoverlapping sequences of 256 tokens from the raw
+WikiText-2 training split for calibration and 32 from the test split
+for evaluation. Scoring the 255 next-token predictions within each
+test sequence gives 8,160 predictions per configuration.
+
+The unpruned Mih configuration uses \(K=5\) and keeps all 64 experts.
+Its nominal rate is \(\log_2 5 + 1/8 \approx 2.44693\) bits per
+original expert weight. With \(K=8\), retaining \(m\) experts costs
+\((m/64)(25/8)\) under the same accounting.
+The exact inequalities \(2^{1186}<5^{512}<2^{1211}\) make 50 the
+largest feasible integer \(m\). Its rate is
+\((50/64)(25/8)=2.44140625\leq 2.4469\).
+Thus the four pruning methods below share the same integer budget
+and leave a small amount of the rate allowance unused.
+
+\begin{center}
+\begin{tabular}{lrr}
+\hline
+Configuration & Experts kept & Perplexity \\
+\hline
+Mih, \(K=5\) & 64 & \textbf{52.85} \\
+Act1, \(K=8\) & 50 & 62.54 \\
+HOPE, \(K=8\) & 50 & 62.67 \\
+Random, \(K=8\) & 50 & 543.18 \\
+AIMER, \(K=8\) & 50 & 1062.86 \\
+\hline
+\end{tabular}
+\end{center}
+
+Keeping all experts gave lower perplexity than each tested
+prune-and-reinvest method. HOPE with 48 experts reached 72.68.
+The uncompressed BF16 reference, outside the rate budget, reached
+10.89. The ordering describes this model and test sample.
+The rate comparison covers expert weights only.
 
 \begin{table}[t]
 \centering
@@ -268,13 +310,17 @@ Benchmark / Model & Method / Arm & Rate (bpw) & PPL / Score & KL / Secondary & S
 \textbf{\texttt{MATH-500} (500, exact)} & \textbf{\texttt{Mih-4.1 Daily}} & Base+\texttt{RES2} & \textbf{88.2\%} & \textbf{0 cap} & 509.8 tok/s & Separate full run; BF16 pending \\
 \textbf{\texttt{AIME~2025}} (full 30) & \textbf{\texttt{Mih-4.1 Daily} / Base} & Base+\texttt{RES2} / 2.125 & \textbf{50.0\%} / 33.3\% & 0 / 4 cap* & 478.8 / \textbf{683.6 t/s} & BF16 ref pending \\
 \textbf{\texttt{BFCL~v4} AST} (3,641) & \textbf{Base / \texttt{Mih-4.1 Daily}} & 2.125 / Base+\texttt{RES2} & \textbf{78.0\%} / 69.0\% NL & \textbf{77.4\%} / 74.2\% Live & \textbf{470.3} / 314.7 t/s & Single-turn AST; BF16 pending \\
+\textbf{\texttt{LiveCodeBench~v6}} (175) & \textbf{\texttt{kv6\_ldlq}} (250~W 3090) & 2.833 & \textbf{62.86\%} (110/175) & 43/43 E, 40/52 M, 27/80 H & \textbf{450.8 t/s} & Vision PASS; 0 breaches; BF16 pend. \\
+\textbf{\texttt{OCRBench}} (1,000) & \textbf{\texttt{kv6\_ldlq}} (250~W 3090) & 2.833 & \textbf{85.20\%} (852/1,000) & 772 strict; 0 err; 100\% EOS & \textbf{0.265 s/img} & Vision PASS; 4.62~min; BF16 pend. \\
+\textbf{\texttt{MMMU Val}} (900) & \textbf{\texttt{kv6\_ldlq}} (250~W 3090) & 2.833 & \textbf{81.67\%} (735/900) & 100\% EOS; 0 err; 30 subj. & \textbf{219.6 t/s} & Vision PASS; 85.5~min; BF16 pend. \\
+\textbf{\texttt{LongBench-v2}} (503) & \textbf{\texttt{kv6\_ldlq}} (250~W 3090) & 2.833 & \textbf{53.48\%} (269/503) & S 66.7, M 56.7, L 25.0\% & 198.5 t/s & 63 HTTP-400 + 10 TO; BF16 pend. \\
 \midrule
 \texttt{Qwen1.5-MoE-A2.7B} & Online 2b$\to$5-Trit Repack & 1.729 & 289.64 PPL & 3.4292 KL & 25.07\% & Online repack loss (quarantined) \\
 \textbf{\texttt{Qwen1.5-MoE-A2.7B}} & \textbf{Offline Hadamard-64 5-Trit} & \textbf{1.729} & \textbf{30.71 PPL} & \textbf{1.1591 KL} & \textbf{53.79\%} & \textbf{9.43$\times$ PPL cut (offline codec)} \\
 \texttt{Qwen1.5-MoE-A2.7B} & Unrotated vs.\ Had-64 3-Bit & 3.125 & 49.09 $\to$ \textbf{12.93} & 1.6082 $\to$ \textbf{0.1707} & 50.1 $\to$ \textbf{81.8\%} & \textbf{9.42$\times$ KL cut} (BF16 11.19) \\
 \midrule
 \texttt{Qwen3-8B} WT2 & 1-Pass Block-128 GPTQ Ref & 4.125 & 14.3126 & 0.05488 KL & 90.33\% & Local GPTQ baseline \\
-\textbf{\texttt{Qwen3-8B} WT2} & \textbf{1-Pass \texttt{U64} TCQ (97.9~s)} & \textbf{4.003} & 14.3290 & \textbf{0.03674 KL} & \textbf{92.45\%} & \textbf{20.0$\times$ KL cut} vs.\ raw 4-bit \\
+\textbf{\texttt{Qwen3-8B} WT2} & \textbf{1-Pass \texttt{U64} TCQ (97.9~s)} & \textbf{4.003} & 14.3290 & \textbf{0.03674 KL} & \textbf{92.45\%} & Lower KL vs.\ GPTQ (0.05488) \\
 \texttt{Qwen3-8B} WT2 & \texttt{U64} TCQ (3-Bit / 2.125-Bit) & 3.003 / 2.125 & 14.71 / 17.10 & 0.1148 / 0.3801 & 87.1 / 76.3\% & Published 4b ref: .0148 KL* \\
 \bottomrule
 \end{tabular}
@@ -378,7 +424,7 @@ Our contribution is deferred commit-on-advance sealing (curing speculative rollb
 \paragraph{Formal Kernel Verification, Production Benchmarking, and Open Serving Baselines.}
 Our Lean~4.36.0 specification and proof architecture draws directly from TensorLean~\cite{tensorlean2026}, extending formal verification to register-decoded trellis dequantization, Walsh-Hadamard orthogonality ($H \cdot H = 128 I$), and fused-GEMV duality with zero \texttt{sorry} and standard axioms only.
 Independently, \texttt{FastKernels}~\cite{oliaro2026fastkernels} demonstrates across 384 production tasks that isolated kernel microbenchmark wins ($1.6\times\text{--}6.6\times$) frequently shrink or invert ($\le 1.25\times$, with only 20\% drop-in correctness) inside full-model serving, directly corroborating our Apple M4 cold-DRAM streaming ablation where a 64~KiB LUT beat ALU $1.52\times$ in L2 yet lost $-10.7\%$ to $-27.9\%$ throughput end-to-end.
-End-to-end runtime evaluation builds on open serving infrastructure including Strata~\cite{strata}, \texttt{llama.cpp/ggml}~\cite{llamacpp}, BasinKV~\cite{basinkv}, and PagedAttention in vLLM~\cite{vllm2023}, while frozen-weight rule-distillation references build on zero-leakage S-Code~\cite{scode2026}.
+End-to-end runtime evaluation builds on open serving infrastructure including \texttt{llama.cpp/ggml}~\cite{llamacpp}, BasinKV~\cite{basinkv}, and PagedAttention in vLLM~\cite{vllm2023}, while frozen-weight rule-distillation references build on zero-leakage S-Code~\cite{scode2026}.
 
 % ==============================================================================
 \section{Comprehensive Negative Results and Limitations}

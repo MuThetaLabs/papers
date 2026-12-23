@@ -288,7 +288,7 @@ Beyond Theorems~\ref{thm:coda-sticky}--\ref{thm:two-bit-bilinear}, Suites~7--12 
 \label{sec:method}
 % ==============================================================================
 
-All measurements follow strict hardware caps, spill audits, and honest scope boundaries:
+All measurements follow strict hardware caps, spill audits, and scope boundaries:
 \begin{itemize}
  \item \textbf{Enforced Power, Thermal, and Swap Envelopes:} Desktop Ampere serving runs on a 24~GB NVIDIA RTX~3090 (\texttt{sm\_86}) locked to an enforced 250.00~W limit via \texttt{nvidia-smi -pl 250} (12,169 1~Hz NVML samples, zero cap breaches, max transient 251.42~W, peak temperature $71.0^{\circ}$C, exit VRAM 1.0~MiB, zero OS swaps across 20 cells). Edge Turing serving runs on a 12~GB NVIDIA RTX~2060 (\texttt{sm\_75}) at 125.0~W within a 150.0~W cap with zero cell swap-outs through 2M context (pushing to 4M~$C{=}1$ hits the 12~GB wall with 1,432 OS swap-out pages, 5,888~KiB). Apple Silicon runs on a 16~GB Mac Mini M4 (120~GB/s UMA) enforcing strictly zero OS swap-outs across all nine accepted cells and peak RSS $\le 11.5$~GiB (max 11.162~GiB). Standalone Ada kernels run on a 24~GB NVIDIA L4 (\texttt{sm\_89}). All live serving runs enforce a 131,072-token (128K) output limit.
  \item \textbf{Live Serving vs.\ Standalone Surrogates:} Live end-to-end runs execute the full 35B hybrid MoE model (\texttt{Qwen4-35B-A3B}) with all \texttt{visual.*} encoder and projector weights untouched in BF16 (Native Vision intact). Live 4M RTX~3090 screening runs a two-level fan-out-64 index with a hard \texttt{super\_topk = 128} cap rather than zero-FN $b=16$ Barnes-Hut traversal. Standalone CUDA and Metal microbenchmarks isolate individual kernels and are explicitly marked \emph{Vision: not run (standalone kernel)}.
@@ -510,7 +510,7 @@ Third, our offline 748B \texttt{DeepSeek-V4.1-Flash} dual-stored archive packs a
 The standalone L4 dual-codec throughput of 435.73~GB/s (exceeding L4's 300~GB/s GDDR6 ceiling) reflects an L2-cache-resident 3.93~MB synthetic tensor inside L4's 48~MiB L2 using 3-bit/4-bit uniform scalar quantization rather than off-chip GDDR6 \texttt{MIH1} trellis decoding; similarly, the asymmetric pool's 896~MiB (2-buffer) and 1,408~MiB (3-buffer) scratch savings are modeled 35B footprints verified via 16~MiB disjoint GPU tensors at 0-ULP and 0~B leak.
 
 % ==============================================================================
-\section{Honest Scope, Negative Results, and Operating Boundaries}
+\section{Scope, Negative Results, and Operating Boundaries}
 \label{sec:limits}
 % ==============================================================================
 

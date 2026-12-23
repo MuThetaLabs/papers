@@ -1,0 +1,439 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\emergencystretch=3em
+\setlength{\textfloatsep}{11pt plus 2pt minus 3pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{mtNavy}{HTML}{1B365D}
+\definecolor{mtTeal}{HTML}{0E7C7B}
+\definecolor{mtAmber}{HTML}{C97A10}
+\definecolor{mtRed}{HTML}{B83B3B}
+\definecolor{mtSlate}{HTML}{4A5568}
+\definecolor{mtLight}{HTML}{F4F6F9}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{Exact Zero-Clone Speculative Trees for Gated DeltaNet via Rank-One Ancestor Logs}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Tree-based speculative decoding accelerates autoregressive Transformer inference by verifying branching candidate tokens in parallel, because key-value caches share prefixes at negligible per-node cost.
+Linear-recurrent and hybrid models using Gated DeltaNet break that assumption: each speculative node transforms a dense matrix state, so cloning per-node matrices copies tens of megabytes per token and exhausts device memory on wide trees.
+We introduce Rank-One Ancestor State Logs, keeping one immutable root matrix and storing only a decay scalar and two vectors per tree node.
+A division-free ancestor-only Gram evaluation computes exact outputs and updates in topological order, handles zero-decay resets without prefix division, resolves short convolutions via parent pointers, and writes the dense matrix only along the accepted branch.
+We mechanize the core algebra, reset invariance, commit trace, short-convolution equivalence, and byte bounds in Lean~4.36.0 (23 theorems, zero \texttt{sorry}, \texttt{leanchecker} replayed).
+On cold-DRAM 30-layer benchmarks, the log cuts state payload by 63.75$\times$ (FP32) and 127.0$\times$ (mixed FP16), beats fused out-of-place cloning by 1.59$\times$--2.39$\times$ on RTX~3090 (250~W) and 1.84$\times$--2.97$\times$ on Apple~M4 Metal (zero swaps), and runs 512-node trees where cloning overflows memory.
+Empirical runs evaluate standalone recurrent kernels; end-to-end serving integration and formal floating-point lowering proofs remain future work.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Speculative decoding~\cite{leviathan2023speculative,chen2023accelerating} and tree-structured verification~\cite{miao2024specinfer,cai2024medusa,li2024eagle,li2024eagle2} increase decoding throughput by turning sequential token generation into parallel verification of a branching draft tree.
+On standard softmax-attention Transformers, branching is cheap because the key-value (KV) cache is append-only: each candidate node adds two vectors of length $d$ per head, and every descendant reads shared prefix vectors in place without copying earlier states.
+
+Hybrid linear-recurrent architectures built around Gated DeltaNet~\cite{yang2024deltanet,yang2025gateddeltanet}---such as 40-layer hybrids pairing 30 Gated DeltaNet layers with 10 full-attention layers---break that memory contract.
+Instead of appending to a KV cache, each recurrent head maintains a dense matrix state $S \in \mathbb{R}^{d \times d}$.
+With $L=30$ recurrent layers, $H=32$ heads per layer, and head dimension $d=128$ in FP32, a single state snapshot occupies $60$~MiB.
+Naively verifying an $N$-node speculative tree by cloning $S$ at every branch multiplies both storage and DRAM write traffic by $N$.
+Even a 512-node tree exceeds the entire 24~GiB VRAM of a consumer GPU before weights, KV caches, or activations are allocated.
+Worse, all but one root-to-leaf path in a speculative tree are discarded after verification, so almost all dense matrix writes are wasted work.
+
+Our key observation is that each Gated DeltaNet transition modifies its parent matrix by a scalar decay and a single rank-one outer product.
+Unrolling along any root-to-node ancestor path shows that the node state equals a decayed copy of the immutable root state $S_0$ plus a decay-weighted sum of rank-one terms $(\alpha_i, u_i, k_i)$.
+Because speculative tree verification requires only matrix-vector products $S k_v$ and $S q_v$ at candidate nodes, the dense intermediate matrix never needs to be materialized during verification.
+Storing one immutable root matrix $S_0$ and one compact parent-indexed record $(\alpha_v, u_v, k_v)$ per node replaces dense matrix cloning with $O(N \cdot \mathrm{depth})$ ancestor-only inner products and restricts full $d^2$-cell matrix writes to the single accepted branch.
+
+Our design is architecture-general and applies identically to any speculative drafter producing candidate trees, including EAGLE, EAGLE-2, Medusa, DFlash2, or n-gram/suffix tree proposers.
+We make four contributions:
+\begin{itemize}
+ \item \emph{Division-free rank-one tree algorithm (Section~\ref{sec:method}).} We formulate Rank-One Ancestor State Logs with an ancestor-only Gram evaluation, backward decay accumulation that avoids prefix-product division on hard resets ($\alpha=0$), parent-pointer short convolutions, and winning-branch-only commit.
+ \item \emph{Mechanized Lean~4.36.0 verification (Section~\ref{sec:lean}).} Using only \texttt{Init} (zero Mathlib dependencies), we prove 23 theorems over \texttt{Lean.Grind.CommRing} covering exact equivalence to dense tree execution, reset invariance, commit write counts, short-convolution equivalence, and exact payload bounds, backed by six rejected false claims and independent \texttt{leanchecker -v} replay.
+ \item \emph{Zero-spill CUDA kernel design (Section~\ref{sec:method}).} We map the ancestor log and Gram pass onto an Ampere CUDA kernel with zero \texttt{ptxas} spill bytes and zero local loads or stores (\texttt{LDL}/\texttt{STL}), keeping all working state inside registers and compact scratch memory.
+ \item \emph{Cross-vendor cold-memory silicon evaluation (Section~\ref{sec:eval}).} Across 13 topologies on both an NVIDIA RTX~3090 (250.00~W, CUDA \texttt{sm\_86}) and an Apple~M4 (16~GB unified memory, Metal, zero OS swap-outs) using a real 60~MiB cold root state, we measure all-in latency (including the ancestor-only Gram pass), memory savings, FP32 versus mixed FP16 accuracy, hard-reset correctness, and out-of-memory crossovers.
+\end{itemize}
+
+% ==============================================================================
+\section{Background and Problem Formulation}
+\label{sec:background}
+% ==============================================================================
+
+\subsection{Gated DeltaNet Recurrence and Hybrid Serving}
+
+Linear attention~\cite{katharopoulos2020linear} and modern state-space or recurrent sequence models such as Mamba~\cite{gu2023mamba}, Mamba-2~\cite{dao2024mamba2}, and RWKV~\cite{peng2023rwkv} compress prefix history into a fixed-size recurrent state so autoregressive decode cost stays constant in context length.
+DeltaNet~\cite{yang2024deltanet} improves associative recall by replacing pure additive accumulation with a delta-rule update, and Gated DeltaNet~\cite{yang2025gateddeltanet} combines that rule with a multiplicative decay gate $\alpha_t \in [0, 1]$.
+
+For a single layer and head with hidden dimension $d$, let $S_{p(v)} \in \mathbb{R}^{d \times d}$ denote the recurrent matrix at the parent $p(v)$ of tree node $v$.
+Given node input $(\alpha_v, \beta_v, k_v, v_v, q_v)$ with scalars $\alpha_v, \beta_v \in \mathbb{R}$ and vectors $k_v, v_v, q_v \in \mathbb{R}^d$, the delta-rule update vector, dense state transition, and attention output are:
+\begin{align}
+ u_v &= \beta_v \bigl(v_v - \alpha_v S_{p(v)} k_v\bigr), \label{eq:u_def} \\
+ S_v &= \alpha_v S_{p(v)} + u_v k_v^\top, \label{eq:s_def} \\
+ o_v &= S_v q_v. \label{eq:o_def}
+\end{align}
+In addition to the matrix state, Gated DeltaNet blocks typically apply a causal depthwise short convolution of width $W$ (commonly $W=4$) to the token stream before projecting $k, v, q$.
+Under tree verification, node $v$ must see the exact sequence of $W-1$ preceding tokens along its unique ancestor path to the root---not adjacent buffer slots occupied by sibling branches.
+
+\subsection{Speculative Tree Topologies}
+
+A speculative tree is a rooted directed tree with one implicit root holding the committed state $S_0$ and $N$ stored candidate nodes indexed $v \in \{0, \dots, N-1\}$.
+Every node $v$ stores a parent pointer $p(v) \in \{\mathrm{none}\} \cup \{0, \dots, v-1\}$ satisfying the topological ordering invariant $p(v) < v$ whenever $p(v)$ is non-root.
+This representation captures arbitrary fan-out and prefix sharing: chains ($N=8$, depth $8$), fixed-width beam trees ($4\times4$, $8\times8$, $16\times32$), balanced binary trees ($N=31, 63$), and irregular draft trees such as EAGLE topologies.
+
+During verification of one draft step, the serving engine must:
+\begin{enumerate}
+ \item Compute exact outputs $o_v$ for all $N$ candidate nodes so the target model can evaluate draft acceptance probabilities.
+ \item Identify a winning accepted leaf $w$ (or the root if no draft token is accepted).
+ \item Commit the exact post-branch state $S_w$ (and corresponding short-convolution window) for the next decode step, discarding all other nodes.
+\end{enumerate}
+
+\subsection{Why Full-State Cloning Hits Memory and Bandwidth Walls}
+
+Conventional tree verification treats $S_v$ as an opaque snapshot:
+\begin{itemize}
+ \item \emph{Naive full-state cloning} allocates a separate $d \times d$ FP32 matrix per node ($65{,}536$~B per head, $60$~MiB per 30-layer node at $H=32, d=128$), copies $S_{p(v)}$ into $S_v$, applies Equation~\eqref{eq:s_def}, and reads $S_v q_v$.
+ \item \emph{Fused out-of-place cloning} eliminates the separate memory-copy kernel by reading $S_{p(v)}$ once, computing $u_v$, writing the updated matrix directly to $S_v$, and emitting $o_v$ inside a single fused kernel.
+\end{itemize}
+Even fused out-of-place cloning cannot escape the $O(N \cdot L \cdot H \cdot d^2)$ footprint and DRAM write volume.
+At $d=128$, one 30-layer snapshot is $60$~MiB---ten times larger than the 6~MiB L2 cache of an RTX~3090---so every node write spills directly to cold DRAM.
+Worse, for $N=512$ nodes the dense pool requires $30{,}720$~MiB, exceeding the 24~GiB VRAM budget before any other serving allocation fits.
+Figure~\ref{fig:arch} contrasts this conventional layout against the rank-one ancestor log introduced next.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_rank1_tree_architecture.pdf}
+\caption{Comparison of conventional full-state cloning and Rank-One Ancestor State Logs for a 30-layer Gated DeltaNet ($H=32, d=128$). Full-state cloning allocates and writes a $60$~MiB FP32 matrix per draft node, overflowing 24~GiB VRAM at $N=512$. The rank-one log holds one immutable root matrix $S_0$, appends compact per-node tuples $(\alpha_v, u_v, k_v)$, evaluates outputs via an $O(N \cdot \mathrm{depth})$ ancestor-only Gram pass, and commits $d^2$ cells per head exclusively along the accepted branch.}
+\label{fig:arch}
+\end{figure}
+
+% ==============================================================================
+\section{Rank-One Ancestor State Logs}
+\label{sec:method}
+% ==============================================================================
+
+\subsection{Exact Rank-One Decomposition Without Prefix Division}
+
+Let the unique ancestor path of node $v$ in chronological order be $a_1, a_2, \dots, a_m = v$, where $a_1$ is a child of the implicit root $S_0$ and $p(a_r) = a_{r-1}$.
+Unrolling Equation~\eqref{eq:s_def} along this path yields the exact rank-one decomposition:
+\begin{equation}
+ S_v \;=\; g \, S_0 \;+\; \sum_{r=1}^{m} g_r \, u_{a_r} k_{a_r}^\top,
+ \qquad
+ g \;=\; \prod_{s=1}^{m} \alpha_{a_s},
+ \qquad
+ g_r \;=\; \prod_{s=r+1}^{m} \alpha_{a_s},
+ \label{eq:rank1_decomp}
+\end{equation}
+where an empty product equals $1$ (so $g_m = 1$).
+Notice a critical numerical pitfall: a naive implementation might store cumulative prefix products $P_r = \prod_{s=1}^{r} \alpha_{a_s}$ and compute $g_r = P_m / P_r$.
+Whenever any node performs a hard state reset ($\alpha_{a_r} = 0$), every subsequent prefix product collapses to zero ($P_s = 0$ for all $s \ge r$), making $P_m / P_r$ undefined ($0/0$).
+Worse, as proved formally in Section~\ref{sec:lean}, no recovery function taking $(P_m, P_r)$ can reconstruct the true multiplier after a reset because distinct post-reset decay sequences map to the identical pair $(0, 0)$.
+
+Our formulation eliminates division entirely.
+Each node stores only its own record $e_v = (\alpha_v, u_v, k_v)$ in a flat array indexed by node ID.
+When evaluating an arbitrary query or key vector $z \in \mathbb{R}^d$ against the ancestor list ordered newest-first $(e_m, e_{m-1}, \dots, e_1)$, we maintain a running suffix decay product $g$ initialized to $1$:
+\begin{enumerate}
+ \item Accumulate $g \cdot u_{a_r} (k_{a_r}^\top z)$ for the current ancestor $a_r$.
+ \item Update $g \leftarrow g \cdot \alpha_{a_r}$ before stepping to $p(a_r)$.
+ \item After exhausting all ancestors, add $g \cdot (S_0 z)$.
+\end{enumerate}
+When a reset node $\alpha_{a_r} = 0$ is encountered, its own contribution $g \cdot u_{a_r} (k_{a_r}^\top z)$ is accumulated with the exact product of strictly newer decays, after which $g$ becomes $0$ and annihilates $S_0$ and every strictly older ancestor---with zero divisions and zero branches.
+
+\subsection{Topological Evaluation and Ancestor-Only Gram Pass}
+
+Applying the linear operator $\operatorname{gram}(S_0, E, z) = g (S_0 z) + \sum_{r} g_r u_{a_r} (k_{a_r}^\top z)$ computes both Equations~\eqref{eq:u_def} and~\eqref{eq:o_def} without materializing intermediate matrices:
+\begin{align}
+ u_v &= \beta_v \Bigl(v_v - \alpha_v \, \operatorname{gram}\bigl(S_0, E_{p(v)}, k_v\bigr)\Bigr), \label{eq:u_gram} \\
+ o_v &= \operatorname{gram}\bigl(S_0, E_{v}, q_v\bigr), \label{eq:o_gram}
+\end{align}
+where $E_{p(v)}$ is the ancestor list strictly before $v$ and $E_v = (e_v) \mathbin{\Vert} E_{p(v)}$.
+Equivalently, since $S_v q_v = \alpha_v (S_{p(v)} q_v) + u_v (k_v^\top q_v)$, the root projection $S_0 k_v$ and $S_0 q_v$ depend only on the immutable root $S_0$ and can be read once per node.
+
+Crucially, computing all inner products $k_{a_r}^\top k_v$ and $k_{a_r}^\top q_v$ does not require an $O(N^2)$ pairwise Gram matrix.
+Because node $v$ only ever queries its own ancestor path, we execute an $O(N \cdot \mathrm{depth})$ ancestor-only Gram kernel prior to tree traversal.
+This kernel stores only one row of length $\mathrm{anc\_stride} = \mathrm{max\_depth} - 1$ per node (e.g., $118.125$~MiB total scratch across 30 layers and 32 heads at $N=512, \mathrm{depth}=32$).
+Table~\ref{tab:payload} summarizes the exact per-head and 30-layer payload costs derived from our specification.
+
+\begin{table}[t]
+\centering
+\caption{Exact state-payload accounting for a 30-layer, 32-head Gated DeltaNet with head dimension $d=128$ ($1\text{ MiB} = 1{,}048{,}576\text{ B}$). Counts cover the indicated payload only and exclude the shared 60~MiB root $S_0$, parent indices, Gram scratch, weights, and KV cache. Maximum node counts assume only the payload occupies 24~GiB.}
+\label{tab:payload}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Payload Format & Bytes / Head & Bytes / Node (30L) & MiB at $N=512$ & Max Nodes (24~GiB) \\
+\midrule
+FP32 dense clone ($4d^2$) & 65,536 & 62,914,560 & 30,720.000 & 409 \\
+\textbf{FP32 rank-1 log} ($8d+4$: $u, k, \alpha$) & \textbf{1,028} & \textbf{986,880} & \textbf{481.875} & \textbf{26,112} \\
+\textbf{Mixed FP16 log} ($4d+4$: FP16 $u,k$, FP32 $\alpha$) & \textbf{516} & \textbf{495,360} & \textbf{241.875} & \textbf{52,022} \\
+$u$-only log ($4d$, if $k,\alpha$ stored externally) & 512 & 491,520 & 240.000 & 52,428 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Winning-Branch Commit and Short-Convolution Equivalence}
+
+Once target-model verification selects a winning node $w$, the commit kernel materializes $S_w$ by walking only the accepted path $(e_{a_m}, \dots, e_{a_1})$ newest-first with running decay $g$, updating each entry $(i, j)$ in place:
+\begin{equation}
+ S_{\mathrm{win}}[i, j] \;=\; g \, S_0[i, j] \;+\; \sum_{r=1}^{m} g_r \, u_{a_r}[i] \, k_{a_r}[j].
+\end{equation}
+This writes exactly $d^2$ output cells per head (one matrix update per layer-head), independent of tree size $N$ and tree shape.
+Discarded sibling branches incur zero matrix writes.
+
+For the causal width-$W$ short convolution preceding each Gated DeltaNet block, we avoid cloning a length-$W$ ring buffer at every node.
+Instead, each node stores one 32-bit parent word (reserving $0$ for the implicit root and encoding node $i$ as $i+1$, bijective for all $N < 2^{32}$).
+To reconstruct the width-$W$ window at node $v$, a thread walks at most $W-1$ parent pointers upward, padding from the committed root history seed if the path reaches the root in fewer than $W$ steps.
+
+\subsection{Zero-Spill CUDA Kernel Architecture}
+
+Our standalone Ampere CUDA implementation (\texttt{sm\_86}, CUDA~13.0.1) splits execution into three deterministic stages timed end-to-end inside a single \texttt{cudaEvent} bracket:
+\begin{enumerate}
+ \item \emph{Ancestor-only Gram kernel.} For every layer, head, and tree node $v$, threads walk the strictly shorter ancestor chain of $v$ to compute $k_{a_r}^\top k_v$ and $k_{a_r}^\top q_v$, writing results into a contiguous scratch buffer sized $N \cdot (\mathrm{max\_depth}-1)$.
+ \item \emph{Topological log builder and output kernel.} Keeping the active $S_0 k_v$ and $S_0 q_v$ rows resident in registers, threads iterate through the tree in topological depth order, updating $u_v$ via Equation~\eqref{eq:u_gram}, recording $(\alpha_v, u_v, k_v)$ in either FP32 or mixed storage (FP16 $u, k$ with FP32 $\alpha$), and emitting exact outputs $o_v$ via Equation~\eqref{eq:o_gram}.
+ \item \emph{Winning-branch commit kernel.} Given winning leaf $w$, threads read each tile of $S_0$ once, fold the winning path's rank-one outer products in registers with the exact suffix-decay schedule, and write $S_{\mathrm{win}}$ once.
+\end{enumerate}
+Offline SASS auditing confirms zero \texttt{ptxas} spill bytes, zero \texttt{LDL} local loads, and zero \texttt{STL} local stores on \texttt{sm\_86}.
+All memory buffers are allocated once per topology and freed cleanly with zero VRAM leakage.
+
+% ==============================================================================
+\section{Mechanized Verification in Lean~4.36.0}
+\label{sec:lean}
+% ==============================================================================
+
+To rule out subtle indexing, decay-order, reset, and aliasing bugs before scaling to production runtimes, we formalize the Rank-One Ancestor State Log in Lean~4.36.0~\cite{demoura2021lean4} following a proof-carrying systems methodology~\cite{necula1997pcc}.
+The module \texttt{RankOneTree.lean} imports only \texttt{Init}---zero Mathlib and zero external packages---and generalizes the algebra over an arbitrary commutative ring using \texttt{Lean.Grind.CommRing}.
+
+\subsection{Theorem Inventory and Verification Discipline}
+
+Table~\ref{tab:lean_inventory} summarizes the 58 named source declarations in \texttt{RankOneTree.lean}, cleanly separating the 14 substantive structural theorems from the 4 payload-arithmetic theorems and 5 adversarial counterexamples (plus 30 definitions, 2 abbreviations, and 3 structures).
+Every theorem compiles with zero \texttt{sorry}, zero \texttt{admit}, zero custom axioms, zero \texttt{Classical.choice}, and zero compiler warnings.
+Across all 58 declarations, the axiom union is strictly contained in $\{\texttt{propext}, \texttt{Quot.sound}\}$, with 3 theorems completely axiom-free.
+Independent replay via \texttt{leanchecker -v RankOneTree} exited with code~0, confirming 1/1 replayed module.
+
+\begin{table}[t]
+\centering
+\caption{Summary of the 23 machine-checked theorems in \texttt{RankOneTree.lean} (Lean~4.36.0, \texttt{Init} only, zero \texttt{sorry}, zero \texttt{Classical.choice}, \texttt{leanchecker -v} exit~0).}
+\label{tab:lean_inventory}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lllp{5.8cm}@{}}
+\toprule
+Group & Count & Representative Theorems & Property Established \\
+\midrule
+Substantive & 14 & \texttt{state\_rank1\_decomposition}, \texttt{gram\_action}, \texttt{shared\_ancestor\_log}, \texttt{output\_equivalence\_and\_u\_recursion} & Exact equality between dense tree state/output evaluation and division-free rank-1 ancestor log in topological order. \\
+ & & \texttt{zero\_alpha\_reset\_division\_free}, \texttt{winning\_branch\_commit\_equivalence} & Hard $\alpha=0$ reset erases older terms while preserving current update; commit trace writes exactly $d^2$ cells/head. \\
+ & & \texttt{short\_conv\_ancestor\_pointer\_equivalence}, \texttt{parent\_word\_bound} & Parent-walk window equals cloned width-$W$ buffer; 32-bit parent encoding is injective for $N < 2^{32}$. \\
+Arithmetic & 4 & \texttt{exact\_memory\_reduction\_bounds}, \texttt{head128\_exact}, \texttt{capacity\_24GiB}, \texttt{payload\_512} & Exact cross-multiplied byte ratios ($d^2/(2d{+}1)$ FP32, $d^2/(d{+}1)$ mixed, $d$ for $u$-only) and 24~GiB node caps. \\
+Adversarial & 5 & \texttt{reject\_missing\_gram}, \texttt{reject\_missing\_decay}, \texttt{reject\_prefix\_division}, \texttt{reject\_any\_prefix\_recovery}, \texttt{reject\_wrong\_parent} & Formal disproofs of five canonical implementation bugs, including impossibility of recovering post-reset multipliers from zero prefix products. \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Negative Controls and Rejected False Claims}
+
+To verify that our formal specification actually discriminates correct designs from common bugs, we executed an isolated negative-control suite injecting six false equalities against the compiled \texttt{RankOneTree} module.
+All six were rejected by Lean with exit code~1:
+\begin{enumerate}
+ \item \emph{Omitting ancestor key products} predicts update value $5$ instead of $3$.
+ \item \emph{Dropping a subsequent decay factor} yields state entry $2$ instead of $6$.
+ \item \emph{Dividing zero cumulative prefixes} yields $0$ instead of the true post-reset value $6$.
+ \item \emph{Universal prefix-product recovery} fails because two distinct multipliers ($3$ and $4$) produce identical $(0, 0)$ pairs after a reset.
+ \item \emph{Reading a sibling state instead of the true parent} returns score $9$ rather than $2$.
+ \item \emph{Reading a sibling short-convolution history} returns $[2, 1, 0, 7]$ instead of $[2, 0, 7, 8]$.
+\end{enumerate}
+
+\subsection{Trusted Computing Base Boundary}
+
+To keep verification claims strictly scoped, we explicitly mark the trusted computing base (TCB).
+Lean~4 verifies exact algebraic identities over commutative rings, logical write counts in the modeled trace, exact integer byte ratios, and parent-pointer window reconstruction.
+Lean~4 does \emph{not} verify IEEE-754 FP32/FP16 rounding error, mixed-precision output drift, device-side memory coalescing or cache traffic, CUDA/PTX compiler lowering (\texttt{nvcc}/\texttt{ptxas}), or end-to-end transformer runtime integration.
+Those properties are tested empirically on silicon in Section~\ref{sec:eval}.
+
+% ==============================================================================
+\section{Empirical Silicon Evaluation}
+\label{sec:eval}
+% ==============================================================================
+
+\subsection{Experimental Setup and Strongest Baselines}
+
+We evaluate our standalone 30-layer kernels on an NVIDIA GeForce RTX~3090 (\texttt{sm\_86}, 24,126.2~MiB VRAM, 6~MiB L2 cache, CUDA~13.0.1) under an enforced 250.00~W power limit.
+NVML telemetry across 17 samples recorded zero power-cap breaches, a maximum draw of 247.2~W, maximum temperature $67.0^\circ\text{C}$, peak VRAM 16,622~MiB, and clean exit VRAM 1.0~MiB.
+Every topology uses realistic 30-layer, 32-head, $d=128$ dimensions ($60$~MiB cold root state $S_0$, ten times larger than L2) and deterministic \texttt{seed=0}.
+
+We compare four implementations under identical \texttt{cudaEvent} timing:
+\begin{itemize}
+ \item \emph{Naive Clone:} allocates $N$ dense matrices, copies $S_{p(v)} \to S_v$, applies Equation~\eqref{eq:s_def}, and emits $o_v$.
+ \item \emph{Fused Out-of-Place (OOP):} our strongest full-state baseline, eliminating the explicit copy kernel by reading $S_{p(v)}$, writing $S_v$, and emitting $o_v$ in one fused kernel.
+ \item \emph{Rank-1 FP32 All-In:} full FP32 ancestor log ($1{,}028$~B/head), including the $O(N \cdot \mathrm{depth})$ ancestor-only Gram kernel, topological evaluation, and winning-branch commit.
+ \item \emph{Rank-1 Mixed FP16 All-In:} FP16 vectors $u, k$ with FP32 decay $\alpha$ ($516$~B/head), also timed all-in including Gram scratch, evaluation, and commit.
+\end{itemize}
+Accuracy is checked against a host FP64 reference implementation for both output vectors $o_v$ and committed final matrix $S_{\mathrm{win}}$.
+
+\subsection{Full 13-Topology Ampere Benchmark Results}
+
+Table~\ref{tab:ampere_13} reports exact memory, latency, speedup, and numerical parity measurements across all 13 evaluated topologies, and Figure~\ref{fig:scaling} plots log-scale VRAM scaling alongside end-to-end latency.
+
+\begin{table}[t]
+\centering
+\caption{Full 13-topology 30-layer cold-DRAM evaluation on RTX~3090 (\texttt{sm\_86}, 250.00~W exact cap, $L=30, H=32, d=128$, $60$~MiB root $S_0 > 6$~MiB L2). All-in Rank-1 times include the $O(N\cdot\mathrm{depth})$ ancestor-only Gram kernel, tree evaluation, and winning-leaf commit. Speedups compare Rank-1 FP32 all-in against Naive Clone (vs.\ N) and Fused Out-of-Place (vs.\ OOP). Errors report $\max(\mathrm{err}_O, \mathrm{err}_S)$ against host FP64. Zero NaN/Inf and zero VRAM leak across all 13 rows.}
+\label{tab:ampere_13}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrr|rrr|rrrr|rr|rr@{}}
+\toprule
+Topology & $N$ & $d_{\max}$ & Clone & R1-32 & R1-16 & Naive & OOP & R1-32 & R1-16 & vs.\ N & vs.\ OOP & Err-32 & Err-16 \\
+ & & & (MiB) & (MiB) & (MiB) & (ms) & (ms) & all-in (ms) & all-in (ms) & ($\times$) & ($\times$) & (FP64) & (FP64) \\
+\midrule
+\texttt{chain\_8} & 8 & 8 & 480 & 7.53 & 3.78 & 2.44 & 1.23 & \textbf{0.74} & 0.77 & 3.29 & 1.66 & 7.64e-8 & 1.24e-4 \\
+\texttt{beam\_4x4} & 16 & 4 & 960 & 15.06 & 7.56 & 4.89 & 2.47 & \textbf{1.04} & 1.06 & 4.71 & 2.38 & 3.04e-8 & 8.09e-5 \\
+\texttt{beam\_4x6} & 24 & 6 & 1,440 & 22.59 & 11.34 & 7.33 & 3.70 & \textbf{1.78} & 1.84 & 4.12 & 2.08 & 3.50e-8 & 1.27e-4 \\
+\texttt{beam\_8x4} & 32 & 4 & 1,920 & 30.12 & 15.12 & 9.78 & 4.94 & \textbf{2.07} & 2.12 & \textbf{4.73} & \textbf{2.39} & 3.54e-8 & 1.03e-4 \\
+\texttt{eagle\_32} & 32 & 3 & 1,920 & 30.12 & 15.12 & 9.78 & 4.95 & \textbf{2.13} & 2.15 & 4.59 & 2.32 & 2.50e-8 & 7.96e-5 \\
+\texttt{binary\_31} & 31 & 5 & 1,860 & 29.18 & 14.64 & 9.48 & 4.79 & \textbf{2.51} & 2.57 & 3.77 & 1.91 & 3.94e-8 & 9.21e-5 \\
+\texttt{reset\_alpha0\_bin31} & 31 & 5 & 1,860 & 29.18 & 14.64 & 9.48 & 4.79 & \textbf{2.54} & 2.56 & 3.73 & 1.89 & 4.03e-8 & 8.60e-5 \\
+\texttt{binary\_63} & 63 & 6 & 3,780 & 59.29 & 29.76 & 19.26 & 10.03 & 6.29 & \textbf{6.06} & 3.06 & 1.59 & 3.66e-8 & 1.19e-4 \\
+\texttt{eagle\_64} & 64 & 5 & 3,840 & 60.23 & 30.23 & 19.57 & 10.41 & 5.17 & \textbf{4.96} & 3.78 & 2.01 & 3.49e-8 & 9.28e-5 \\
+\texttt{beam\_8x8} & 64 & 8 & 3,840 & 60.23 & 30.23 & 19.57 & 10.05 & 5.94 & \textbf{5.78} & 3.30 & 1.69 & 3.27e-8 & 8.23e-5 \\
+\texttt{beam\_16x8} & 128 & 8 & 7,680 & 120.47 & 60.47 & 39.15 & 21.79 & \textbf{11.28} & 11.31 & 3.47 & 1.93 & 3.65e-8 & 9.13e-5 \\
+\texttt{beam\_16x16} & 256 & 16 & 15,360 & 240.94 & 120.94 & 78.30 & 57.05 & \textbf{33.89} & 33.89 & 2.31 & 1.68 & 6.22e-8 & 1.01e-4 \\
+\texttt{beam\_16x32} & 512 & 32 & 30,720 & 481.88 & \textbf{241.88} & OOM & OOM & \textbf{107.02} & 107.66 & --- & --- & 8.77e-8 & 1.14e-4 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_vram_and_latency_scaling.pdf}
+\caption{Measured 30-layer memory scaling and all-in cold-memory latency across RTX~3090 CUDA (250.00~W, \texttt{sm\_86}) and Apple~M4 Metal (16~GB UMA, zero OS swap-outs). (A)~State payload memory scales linearly with $N$; full-state FP32 cloning hits the 16~GB UMA zero-swap limit at $N=128$ and the 24~GiB VRAM limit between 256 and 512 nodes, whereas Rank-1 FP32 and FP16 logs require 481.9~MiB and 241.9~MiB at $N=512$. (B)~Even including the ancestor-only Gram pass, Rank-1 FP32 beats both Naive Clone and Fused Out-of-Place across every runnable topology on both backends.}
+\label{fig:scaling}
+\end{figure}
+
+Three findings stand out from Table~\ref{tab:ampere_13}:
+\begin{itemize}
+ \item \emph{Consistent end-to-end speedups over the strongest clone baseline.} Across the 12 topologies that fit within 24~GiB VRAM, Rank-1 FP32 all-in runs 2.31$\times$ to 4.73$\times$ faster than Naive Clone and 1.59$\times$ to 2.39$\times$ faster than Fused Out-of-Place. The ancestor-only Gram kernel itself consumes only 0.026 to 2.584~ms (2.0\% to 4.0\% of all-in runtime).
+ \item \emph{Eliminating the 24~GiB OOM wall.} On \texttt{beam\_16x32} ($N=512, d_{\max}=32$), both cloning baselines overflow 24~GiB VRAM (30,720~MiB payload alone). Rank-1 FP32 and FP16 execute live using 481.88~MiB and 241.88~MiB of log payload (plus 118.13~MiB Gram scratch) in 107.02~ms and 107.66~ms, respectively.
+ \item \emph{Exact FP32 parity and bounded FP16 drift.} Across all 13 topologies, maximum FP32 error versus host FP64 is $8.77\times 10^{-8}$ (and $1.19\times 10^{-7}$ versus Fused Out-of-Place). Mixed FP16 vector storage cuts log memory to $127.0\times$ below dense cloning with maximum error $1.27\times 10^{-4}$ (\texttt{beam\_4x6}) and nearly identical latency to FP32.
+\end{itemize}
+
+\subsection{Hard Reset ($\alpha=0$) and Depth-Scaling Tradeoff}
+
+The \texttt{reset\_alpha0\_binary\_31} topology inserts zero-decay hard resets inside a 31-node binary tree.
+Because our backward decay accumulation avoids prefix division, it matches the host FP64 reference to $4.03\times 10^{-8}$ in FP32 ($8.60\times 10^{-5}$ in FP16) with zero NaN/Inf values and virtually identical latency to the un-reset \texttt{binary\_31} tree (2.54~ms vs.\ 2.51~ms).
+
+Table~\ref{tab:ampere_13} also highlights an important architectural tradeoff: at shallow-to-moderate depths ($d_{\max} \le 8$), Rank-1 logs deliver large latency advantages (e.g., 2.39$\times$ vs.\ OOP on \texttt{beam\_8x4}, 2.32$\times$ on \texttt{eagle\_32}).
+As depth climbs to $d_{\max}=16$ (\texttt{beam\_16x16}), the $O(N \cdot \mathrm{depth})$ ancestor traversal narrows the speedup versus Fused OOP to 1.68$\times$, and at $d_{\max}=32$ (\texttt{beam\_16x32}) Gram scratch reaches 118.13~MiB (still less than 0.4\% of the 30,720~MiB clone footprint).
+
+\subsection{Cross-Vendor Validation on Apple Silicon M4 Metal}
+
+To test whether the memory-traffic savings generalize across GPU architectures and memory subsystems, we executed the identical 13-topology, 30-layer cold-memory suite ($L=30, H=32, d=128$, 60~MiB root $S_0$, \texttt{seed=0}) natively in Apple Metal on a 16~GB unified-memory Apple~M4 (12,124.2~MiB Metal budget).
+Across the entire 38.93~s suite, macOS recorded zero swap-outs (\texttt{swapouts\_delta=0}), 1,341.3~MiB peak RSS, zero allocation leaks, and zero NaN/Inf values.
+Table~\ref{tab:metal_m4_13} reports the full Apple~M4 results.
+
+\begin{table}[t]
+\centering
+\caption{Cross-vendor 13-topology 30-layer cold-memory evaluation on Apple~M4 Metal (16~GB UMA, 12,124.2~MiB Metal budget, zero OS swap-outs, 1,341.3~MiB peak RSS). Clone baselines exceed the 16~GB zero-swap budget starting at $N=128$. Speedups compare Rank-1 FP32 all-in against Naive Clone (vs.\ N) and Fused Out-of-Place (vs.\ OOP). Errors report $\max(\mathrm{err}_O, \mathrm{err}_S)$ against host FP64. Zero NaN/Inf and zero allocation leak across all 13 rows.}
+\label{tab:metal_m4_13}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrr|rrr|rrrr|rr|rr@{}}
+\toprule
+Topology & $N$ & $d_{\max}$ & Clone & R1-32 & R1-16 & Naive & OOP & R1-32 & R1-16 & vs.\ N & vs.\ OOP & Err-32 & Err-16 \\
+ & & & (MiB) & (MiB) & (MiB) & (ms) & (ms) & all-in (ms) & all-in (ms) & ($\times$) & ($\times$) & (FP64) & (FP64) \\
+\midrule
+\texttt{chain\_8} & 8 & 8 & 480 & 7.53 & 3.78 & 19.45 & 10.30 & \textbf{5.59} & 5.86 & 3.48 & 1.84 & 4.24e-8 & 1.93e-4 \\
+\texttt{beam\_4x4} & 16 & 4 & 960 & 15.06 & 7.56 & 39.06 & 20.71 & \textbf{7.79} & 7.90 & 5.02 & 2.66 & 2.40e-8 & 9.61e-5 \\
+\texttt{beam\_4x6} & 24 & 6 & 1,440 & 22.59 & 11.34 & 58.91 & 31.28 & \textbf{12.94} & 13.14 & 4.55 & 2.42 & 2.69e-8 & 1.12e-4 \\
+\texttt{beam\_8x4} & 32 & 4 & 1,920 & 30.12 & 15.12 & 78.52 & 41.76 & \textbf{14.56} & 14.77 & 5.39 & 2.87 & 3.96e-8 & 1.30e-4 \\
+\texttt{eagle\_32} & 32 & 3 & 1,920 & 30.12 & 15.12 & 78.92 & 41.80 & \textbf{14.09} & 14.28 & \textbf{5.60} & \textbf{2.97} & 2.58e-8 & 7.52e-5 \\
+\texttt{binary\_31} & 31 & 5 & 1,860 & 29.18 & 14.64 & 76.20 & 40.42 & \textbf{17.12} & 17.40 & 4.45 & 2.36 & 2.55e-8 & 8.37e-5 \\
+\texttt{reset\_alpha0\_bin31} & 31 & 5 & 1,860 & 29.18 & 14.64 & 76.29 & 40.48 & \textbf{17.13} & 17.40 & 4.45 & 2.36 & 3.35e-8 & 1.29e-4 \\
+\texttt{binary\_63} & 63 & 6 & 3,780 & 59.29 & 29.76 & 155.52 & 82.19 & \textbf{38.31} & 38.92 & 4.06 & 2.15 & 3.32e-8 & 9.49e-5 \\
+\texttt{eagle\_64} & 64 & 5 & 3,840 & 60.23 & 30.23 & 158.49 & 83.69 & \textbf{32.58} & 32.81 & 4.86 & 2.57 & 2.91e-8 & 8.93e-5 \\
+\texttt{beam\_8x8} & 64 & 8 & 3,840 & 60.23 & 30.23 & 157.97 & 83.73 & \textbf{36.71} & 37.27 & 4.30 & 2.28 & 3.86e-8 & 8.70e-5 \\
+\texttt{beam\_16x8} & 128 & 8 & 7,680 & 120.47 & 60.47 & OOM & OOM & \textbf{72.97} & 73.54 & --- & --- & 3.84e-8 & 8.90e-5 \\
+\texttt{beam\_16x16} & 256 & 16 & 15,360 & 240.94 & 120.94 & OOM & OOM & \textbf{216.61} & 220.52 & --- & --- & 5.05e-8 & 9.36e-5 \\
+\texttt{beam\_16x32} & 512 & 32 & 30,720 & 481.88 & \textbf{241.88} & OOM & OOM & \textbf{743.72} & 757.43 & --- & --- & 8.93e-8 & 1.15e-4 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Two cross-vendor findings reinforce the core memory-bandwidth thesis.
+First, eliminating $O(d^2)$ matrix traffic produces \emph{larger} relative speedups on Apple~M4 than on RTX~3090: Rank-1 FP32 achieves 3.48$\times$ to 5.60$\times$ speedup over Naive Clone and 1.84$\times$ to 2.97$\times$ over Fused Out-of-Place (peaking on \texttt{eagle\_32}: 78.92 / 41.80~ms reduced to 14.09~ms, and \texttt{eagle\_64}: 158.49 / 83.69~ms reduced to 32.58~ms), compared to 1.59$\times$--2.39$\times$ over Fused Out-of-Place on RTX~3090.
+Because Apple~M4's unified memory supplies lower absolute bandwidth than GDDR6X on RTX~3090, replacing dense matrix reads and writes with compact rank-one records removes an even greater share of total runtime; the ancestor-only Gram pass accounts for only 0.083 to 10.947~ms (1.47\% to 3.49\% of all-in latency).
+Second, the capacity gap widens dramatically on unified-memory hardware: full-state cloning exceeds the 16~GB zero-swap budget on all three wide topologies ($N=128$ at 7.50~GiB, $N=256$ at 15.00~GiB, and $N=512$ at 30.00~GiB), whereas Rank-1 FP32 and mixed FP16 execute all 13 topologies live at zero swap-outs and 1,341.3~MiB peak RSS.
+Numerical parity matches the Ampere receipt: maximum FP32 error against host FP64 is $8.93\times 10^{-8}$ ($1.19\times 10^{-7}$ against Fused Out-of-Place), and maximum mixed FP16 error is $1.93\times 10^{-4}$ (\texttt{chain\_8}).
+
+% MULTI_ARCH_COLAB_SLOT: Insert matched second-architecture GPU table/column here once multi-GPU receipt returns.
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+\paragraph{Speculative decoding and tree verification.}
+Speculative decoding~\cite{leviathan2023speculative,chen2023accelerating} verifies linear draft chains in parallel with lossless acceptance sampling.
+SpecInfer~\cite{miao2024specinfer}, Medusa~\cite{cai2024medusa}, EAGLE~\cite{li2024eagle}, and EAGLE-2~\cite{li2024eagle2} generalize linear chains to branching draft trees to maximize expected accepted tokens per target forward pass.
+Those systems assume cheap prefix sharing via append-only attention KV caches; Rank-One Ancestor State Logs restore that exact zero-clone tree property for matrix-state linear-recurrent layers without altering the draft model or acceptance rule.
+
+\paragraph{Linear attention and Gated DeltaNet.}
+Linear transformers~\cite{katharopoulos2020linear}, Mamba~\cite{gu2023mamba}, Mamba-2~\cite{dao2024mamba2}, and RWKV~\cite{peng2023rwkv} replace quadratic attention with constant-size recurrent state updates.
+DeltaNet~\cite{yang2024deltanet} and Gated DeltaNet~\cite{yang2025gateddeltanet} strengthen associative recall via the delta rule and gating.
+While chunkwise parallel training exploits matrix-structured WY representations over sequential chunks, speculative tree verification introduces arbitrary branching, shared prefixes, and discarded siblings---exactly the setting addressed by our parent-indexed rank-one log and winning-branch commit.
+
+\paragraph{Mechanized verification for systems.}
+Lean~4~\cite{demoura2021lean4} supports lightweight, reproducible theorem proving with standalone module replay (\texttt{leanchecker}), continuing the proof-carrying code discipline of Necula~\cite{necula1997pcc}.
+We follow that model by isolating commutative-ring algebraic proofs inside \texttt{Init}-only Lean modules while stating explicit TCB boundaries around floating-point arithmetic and vendor compilers~\cite{nvidia_ptx_isa}.
+
+% ==============================================================================
+\section{Scope, Limitations, and Future Work}
+\label{sec:limits}
+% ==============================================================================
+
+\begin{itemize}
+ \item \emph{Standalone-kernel scope.} All silicon timings in Section~\ref{sec:eval} measure standalone 30-layer Gated DeltaNet state kernels under realistic cold-DRAM conditions. End-to-end integration inside a full 35B hybrid MoE serving loop---where routed expert-union coalescing, QSA attention, and draft proposer latency interact---is ongoing work and is not claimed here.
+ \item \emph{Depth scaling at extreme $d_{\max}$.} Because ancestor-only Gram computation and log traversal scale as $O(N \cdot \mathrm{depth})$, very deep trees ($d_{\max} \ge 32$) pay higher compute and Gram-scratch costs relative to shallow, high-fan-out trees (such as \texttt{eagle\_32} or \texttt{beam\_8x4}). Hierarchical checkpointing inside deep trees is a natural extension.
+ \item \emph{FP16 error accumulation bounds.} While mixed FP16 logs stay within $1.27\times 10^{-4}$ of host FP64 across all 13 tested topologies, our Lean~4 proofs establish exact equivalence only over commutative rings, not floating-point arithmetic. Deriving tight worst-case FP16 error bounds across arbitrary decay schedules and depths above 32 remains open.
+ \item \emph{Trusted computing base and further architecture coverage.} Lean~4 does not certify vendor compilers (\texttt{nvcc}/\texttt{ptxas}, Apple Metal) or GPU memory models. Extending our validated Ampere \texttt{sm\_86} and Apple~M4 Metal results to additional datacenter GPU families (Ada, Hopper, and Blackwell) remains useful to characterize L2-residency and bandwidth sensitivity across larger caches.
+\end{itemize}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Dense matrix-state cloning makes wide speculative tree verification impractical for Gated DeltaNet hybrids on memory-constrained GPUs.
+Rank-One Ancestor State Logs eliminate per-node matrix cloning entirely by storing one immutable root state alongside compact $(\alpha_v, u_v, k_v)$ records, evaluating all node outputs and delta updates through a division-free ancestor-only Gram pass, reconstructing short convolutions via 32-bit parent pointers, and committing dense state writes strictly along the accepted branch.
+Lean~4.36.0 machine-checks the underlying algebra, reset invariance, write trace, short-convolution equivalence, and payload bounds with zero \texttt{sorry} and clean \texttt{leanchecker} replay.
+Cross-vendor 30-layer cold-memory benchmarks confirm 63.75$\times$--127.0$\times$ payload savings, end-to-end speedups over fused out-of-place cloning of 1.59$\times$--2.39$\times$ on RTX~3090 (250~W) and 1.84$\times$--2.97$\times$ on Apple~M4 Metal (zero swaps), live 512-node execution where full cloning overflows both 16~GB UMA and 24~GiB VRAM, and maximum FP32 errors of $8.77\times 10^{-8}$ and $8.93\times 10^{-8}$.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
