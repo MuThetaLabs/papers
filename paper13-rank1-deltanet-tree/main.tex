@@ -33,7 +33,7 @@
 MuTheta Lab\\
 \texttt{mtenorio@mutheta.dev}\\
 \texttt{https://github.com/MuThetaLabs}}
-\date{December 2026}
+\date{December 2026 (v1.1; Zenodo DOI: \href{https://doi.org/10.5281/zenodo.25548257}{10.5281/zenodo.25548257})}
 
 \begin{document}
 \maketitle
@@ -44,7 +44,7 @@ Linear-recurrent and hybrid models using Gated DeltaNet break that assumption: e
 We introduce Rank-One Ancestor State Logs, keeping one immutable root matrix and storing only a decay scalar and two vectors per tree node.
 A division-free ancestor-only Gram evaluation computes exact outputs and updates in topological order, handles zero-decay resets without prefix division, resolves short convolutions via parent pointers, and writes the dense matrix only along the accepted branch.
 We mechanize the core algebra, reset invariance, commit trace, short-convolution equivalence, and byte bounds in Lean~4.36.0 (23 theorems, zero \texttt{sorry}, \texttt{leanchecker} replayed).
-On cold-DRAM 30-layer benchmarks, the log cuts state payload by 63.75$\times$ (FP32) and 127.0$\times$ (mixed FP16), beats fused out-of-place cloning by 1.59$\times$--2.39$\times$ on RTX~3090 (250~W) and 1.84$\times$--2.97$\times$ on Apple~M4 Metal (zero swaps), and runs 512-node trees where cloning overflows memory.
+On cold-memory 30-layer benchmarks across three silicon families, the log cuts state payload by 63.75$\times$ (FP32) and 127.0$\times$ (mixed FP16), beats fused out-of-place cloning by up to 2.39$\times$ on RTX~3090, 2.97$\times$ on Apple~M4 Metal (zero swaps), and 5.84$\times$ on NVIDIA~L4, and runs 512-node trees where cloning overflows memory.
 Empirical runs evaluate standalone recurrent kernels; end-to-end serving integration and formal floating-point lowering proofs remain future work.
 \end{abstract}
 
@@ -73,8 +73,8 @@ We make four contributions:
 \begin{itemize}
  \item \emph{Division-free rank-one tree algorithm (Section~\ref{sec:method}).} We formulate Rank-One Ancestor State Logs with an ancestor-only Gram evaluation, backward decay accumulation that avoids prefix-product division on hard resets ($\alpha=0$), parent-pointer short convolutions, and winning-branch-only commit.
  \item \emph{Mechanized Lean~4.36.0 verification (Section~\ref{sec:lean}).} Using only \texttt{Init} (zero Mathlib dependencies), we prove 23 theorems over \texttt{Lean.Grind.CommRing} covering exact equivalence to dense tree execution, reset invariance, commit write counts, short-convolution equivalence, and exact payload bounds, backed by six rejected false claims and independent \texttt{leanchecker -v} replay.
- \item \emph{Zero-spill CUDA kernel design (Section~\ref{sec:method}).} We map the ancestor log and Gram pass onto an Ampere CUDA kernel with zero \texttt{ptxas} spill bytes and zero local loads or stores (\texttt{LDL}/\texttt{STL}), keeping all working state inside registers and compact scratch memory.
- \item \emph{Cross-vendor cold-memory silicon evaluation (Section~\ref{sec:eval}).} Across 13 topologies on both an NVIDIA RTX~3090 (250.00~W, CUDA \texttt{sm\_86}) and an Apple~M4 (16~GB unified memory, Metal, zero OS swap-outs) using a real 60~MiB cold root state, we measure all-in latency (including the ancestor-only Gram pass), memory savings, FP32 versus mixed FP16 accuracy, hard-reset correctness, and out-of-memory crossovers.
+ \item \emph{Zero-spill CUDA kernel design (Section~\ref{sec:method}).} We map the ancestor log and Gram pass onto CUDA kernels verified with zero \texttt{ptxas} spill bytes and zero local loads or stores (\texttt{LDL}/\texttt{STL}) on both Ampere (\texttt{sm\_86}) and Ada Lovelace (\texttt{sm\_89}), keeping all working state inside registers and compact scratch memory.
+ \item \emph{Cross-vendor, triple-silicon cold-memory evaluation (Section~\ref{sec:eval}).} Across 13 topologies on an NVIDIA RTX~3090 (250.00~W, CUDA \texttt{sm\_86}), an Apple~M4 (16~GB unified memory, Metal, zero OS swap-outs), and an NVIDIA~L4 (Ada Lovelace \texttt{sm\_89}, 48~MiB L2) using a real 60~MiB cold root state, we measure all-in latency (including the ancestor-only Gram pass), memory savings, FP32 versus mixed FP16 accuracy, hard-reset correctness, and out-of-memory crossovers. This v1.1 revision extends the initial Zenodo release (\href{https://doi.org/10.5281/zenodo.25548257}{10.5281/zenodo.25548257}) with the third silicon family (\texttt{sm\_89}).
 \end{itemize}
 
 % ==============================================================================
@@ -330,7 +330,7 @@ Topology & $N$ & $d_{\max}$ & Clone & R1-32 & R1-16 & Naive & OOP & R1-32 & R1-1
 \begin{figure}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/fig2_vram_and_latency_scaling.pdf}
-\caption{Measured 30-layer memory scaling and all-in cold-memory latency across RTX~3090 CUDA (250.00~W, \texttt{sm\_86}) and Apple~M4 Metal (16~GB UMA, zero OS swap-outs). (A)~State payload memory scales linearly with $N$; full-state FP32 cloning hits the 16~GB UMA zero-swap limit at $N=128$ and the 24~GiB VRAM limit between 256 and 512 nodes, whereas Rank-1 FP32 and FP16 logs require 481.9~MiB and 241.9~MiB at $N=512$. (B)~Even including the ancestor-only Gram pass, Rank-1 FP32 beats both Naive Clone and Fused Out-of-Place across every runnable topology on both backends.}
+\caption{Measured 30-layer memory scaling and all-in cold-memory latency across RTX~3090 CUDA (250.00~W, \texttt{sm\_86}), NVIDIA~L4 CUDA (\texttt{sm\_89}, 48~MiB L2), and Apple~M4 Metal (16~GB UMA, zero OS swap-outs). (A)~State payload memory scales linearly with $N$; full-state FP32 cloning hits the 16~GB UMA zero-swap limit at $N=128$ and the 24~GiB VRAM limit between 256 and 512 nodes, whereas Rank-1 FP32 and FP16 logs require 481.9~MiB and 241.9~MiB at $N=512$. (B)~Even including the ancestor-only Gram pass, Rank-1 FP32 beats both Naive Clone and Fused Out-of-Place across every runnable topology on all three backends.}
 \label{fig:scaling}
 \end{figure}
 
@@ -390,7 +390,47 @@ Because Apple~M4's unified memory supplies lower absolute bandwidth than GDDR6X 
 Second, the capacity gap widens dramatically on unified-memory hardware: full-state cloning exceeds the 16~GB zero-swap budget on all three wide topologies ($N=128$ at 7.50~GiB, $N=256$ at 15.00~GiB, and $N=512$ at 30.00~GiB), whereas Rank-1 FP32 and mixed FP16 execute all 13 topologies live at zero swap-outs and 1,341.3~MiB peak RSS.
 Numerical parity matches the Ampere receipt: maximum FP32 error against host FP64 is $8.93\times 10^{-8}$ ($1.19\times 10^{-7}$ against Fused Out-of-Place), and maximum mixed FP16 error is $1.93\times 10^{-4}$ (\texttt{chain\_8}).
 
-% MULTI_ARCH_COLAB_SLOT: Insert matched second-architecture GPU table/column here once multi-GPU receipt returns.
+\subsection{Cross-Architecture Validation on NVIDIA~L4 (\texttt{sm\_89})}
+
+To isolate the effect of L2 cache capacity and DRAM bandwidth within the CUDA ecosystem, we ran the identical 13-topology, 30-layer cold-memory suite ($L=30, H=32, d=128$, 60~MiB root $S_0$, \texttt{seed=0}) on an NVIDIA~L4 (Ada Lovelace \texttt{sm\_89}, 22,563.1~MiB VRAM, 48~MiB L2 cache---8$\times$ larger than the 6~MiB L2 of RTX~3090).
+Offline SASS verification confirmed zero \texttt{ptxas} spill bytes, zero \texttt{LDL}, and zero \texttt{STL} on \texttt{sm\_89}.
+Across the entire 49.54~s run, the benchmark recorded zero NaN/Inf values, zero VRAM leak bytes, and zero ephemeral disk leak bytes.
+Table~\ref{tab:ada_l4_13} reports the full Ada Lovelace results.
+
+\begin{table}[t]
+\centering
+\caption{Cross-architecture 13-topology 30-layer cold-memory evaluation on NVIDIA~L4 (\texttt{sm\_89}, 22,563.1~MiB VRAM, 48~MiB L2 cache, $L=30, H=32, d=128$, 60~MiB root $S_0$). All-in Rank-1 times include the $O(N\cdot\mathrm{depth})$ ancestor-only Gram kernel, tree evaluation, and winning-leaf commit. Speedups compare Rank-1 FP32 all-in against Naive Clone (vs.\ N) and Fused Out-of-Place (vs.\ OOP). Errors report $\max(\mathrm{err}_O, \mathrm{err}_S)$ against host FP64. Zero \texttt{ptxas} spills, zero \texttt{LDL}/\texttt{STL}, zero NaN/Inf, and zero VRAM leak across all 13 rows.}
+\label{tab:ada_l4_13}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrr|rrr|rrrr|rr|rr@{}}
+\toprule
+Topology & $N$ & $d_{\max}$ & Clone & R1-32 & R1-16 & Naive & OOP & R1-32 & R1-16 & vs.\ N & vs.\ OOP & Err-32 & Err-16 \\
+ & & & (MiB) & (MiB) & (MiB) & (ms) & (ms) & all-in (ms) & all-in (ms) & ($\times$) & ($\times$) & (FP64) & (FP64) \\
+\midrule
+\texttt{chain\_8} & 8 & 8 & 480 & 7.53 & 3.78 & 8.75 & 4.40 & \textbf{1.11} & 1.22 & 7.88 & 3.96 & 7.64e-8 & 1.24e-4 \\
+\texttt{beam\_4x4} & 16 & 4 & 960 & 15.06 & 7.56 & 17.49 & 8.80 & \textbf{1.51} & 1.66 & \textbf{11.61} & \textbf{5.84} & 3.04e-8 & 8.09e-5 \\
+\texttt{beam\_4x6} & 24 & 6 & 1,440 & 22.59 & 11.34 & 26.21 & 13.19 & \textbf{2.70} & 2.85 & 9.72 & 4.89 & 3.50e-8 & 1.27e-4 \\
+\texttt{beam\_8x4} & 32 & 4 & 1,920 & 30.12 & 15.12 & 34.99 & 17.61 & \textbf{3.23} & 3.38 & 10.84 & 5.45 & 3.54e-8 & 1.03e-4 \\
+\texttt{eagle\_32} & 32 & 3 & 1,920 & 30.12 & 15.12 & 35.02 & 17.61 & \textbf{3.27} & 3.32 & 10.71 & 5.39 & 2.50e-8 & 7.96e-5 \\
+\texttt{binary\_31} & 31 & 5 & 1,860 & 29.18 & 14.64 & 33.86 & 17.03 & \textbf{3.82} & 4.00 & 8.87 & 4.46 & 3.94e-8 & 9.21e-5 \\
+\texttt{reset\_alpha0\_bin31} & 31 & 5 & 1,860 & 29.18 & 14.64 & 33.86 & 17.03 & \textbf{3.89} & 4.05 & 8.71 & 4.38 & 4.03e-8 & 8.60e-5 \\
+\texttt{binary\_63} & 63 & 6 & 3,780 & 59.29 & 29.76 & 68.82 & 34.60 & \textbf{9.32} & 9.75 & 7.38 & 3.71 & 3.66e-8 & 1.19e-4 \\
+\texttt{eagle\_64} & 64 & 5 & 3,840 & 60.23 & 30.23 & 69.93 & 35.17 & \textbf{7.70} & 7.94 & 9.08 & 4.57 & 3.49e-8 & 9.28e-5 \\
+\texttt{beam\_8x8} & 64 & 8 & 3,840 & 60.23 & 30.23 & 69.98 & 35.17 & \textbf{8.76} & 8.89 & 7.99 & 4.02 & 3.27e-8 & 8.23e-5 \\
+\texttt{beam\_16x8} & 128 & 8 & 7,680 & 120.47 & 60.47 & 139.94 & 70.34 & \textbf{17.44} & 18.26 & 8.03 & 4.03 & 3.65e-8 & 9.13e-5 \\
+\texttt{beam\_16x16} & 256 & 16 & 15,360 & 240.94 & 120.94 & 279.99 & 140.63 & \textbf{52.20} & 52.84 & 5.36 & 2.69 & 6.22e-8 & 1.01e-4 \\
+\texttt{beam\_16x32} & 512 & 32 & 30,720 & 481.88 & \textbf{241.88} & OOM & OOM & \textbf{164.66} & 166.94 & --- & --- & 8.77e-8 & 1.14e-4 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Ada Lovelace delivers the largest relative speedups of all three evaluated silicon families: Rank-1 FP32 all-in runs 5.36$\times$ to 11.61$\times$ faster than Naive Clone and 2.69$\times$ to 5.84$\times$ faster than Fused Out-of-Place (peaking on \texttt{beam\_4x4}: 17.49 / 8.80~ms reduced to 1.51~ms, and \texttt{beam\_8x4}: 34.99 / 17.61~ms reduced to 3.23~ms; \texttt{eagle\_32}: 35.02 / 17.61~ms reduced to 3.27~ms).
+The mechanism is clear from the cache-to-bandwidth ratio: on NVIDIA~L4, lower GDDR6 bandwidth (~300~GB/s vs.\ 936~GB/s on RTX~3090) heavily penalizes dense 60~MiB state cloning, whereas the 48~MiB L2 cache retains the compact Rank-1 ancestor logs (7.53--30.12~MiB for $N \le 32$) and Gram scratch (0.41--7.03~MiB for $N \le 128$) on-chip.
+The ancestor-only Gram pass accounts for only 0.040 to 4.015~ms (2.37\% to 4.97\% of all-in latency).
+On \texttt{beam\_16x32} ($N=512$), both cloning baselines overflow the 22.0~GiB VRAM budget (30,720~MiB payload alone), while Rank-1 FP32 and mixed FP16 complete live in 164.66~ms and 166.94~ms using 481.88~MiB and 241.88~MiB of payload log.
+Numerical parity matches the Ampere receipt bit-for-magnitude across every topology: maximum FP32 error versus host FP64 is $8.77\times 10^{-8}$ ($1.19\times 10^{-7}$ versus Fused Out-of-Place), and maximum mixed FP16 error is $1.27\times 10^{-4}$ (\texttt{beam\_4x6}).
 
 % ==============================================================================
 \section{Related Work}
@@ -420,7 +460,7 @@ We follow that model by isolating commutative-ring algebraic proofs inside \text
  \item \emph{Standalone-kernel scope.} All silicon timings in Section~\ref{sec:eval} measure standalone 30-layer Gated DeltaNet state kernels under realistic cold-DRAM conditions. End-to-end integration inside a full 35B hybrid MoE serving loop---where routed expert-union coalescing, QSA attention, and draft proposer latency interact---is ongoing work and is not claimed here.
  \item \emph{Depth scaling at extreme $d_{\max}$.} Because ancestor-only Gram computation and log traversal scale as $O(N \cdot \mathrm{depth})$, very deep trees ($d_{\max} \ge 32$) pay higher compute and Gram-scratch costs relative to shallow, high-fan-out trees (such as \texttt{eagle\_32} or \texttt{beam\_8x4}). Hierarchical checkpointing inside deep trees is a natural extension.
  \item \emph{FP16 error accumulation bounds.} While mixed FP16 logs stay within $1.27\times 10^{-4}$ of host FP64 across all 13 tested topologies, our Lean~4 proofs establish exact equivalence only over commutative rings, not floating-point arithmetic. Deriving tight worst-case FP16 error bounds across arbitrary decay schedules and depths above 32 remains open.
- \item \emph{Trusted computing base and further architecture coverage.} Lean~4 does not certify vendor compilers (\texttt{nvcc}/\texttt{ptxas}, Apple Metal) or GPU memory models. Extending our validated Ampere \texttt{sm\_86} and Apple~M4 Metal results to additional datacenter GPU families (Ada, Hopper, and Blackwell) remains useful to characterize L2-residency and bandwidth sensitivity across larger caches.
+ \item \emph{Trusted computing base and further architecture coverage.} Lean~4 does not certify vendor compilers (\texttt{nvcc}/\texttt{ptxas}, Apple Metal) or GPU memory models. While our empirical suite spans three distinct architectures (Ampere \texttt{sm\_86}, Ada Lovelace \texttt{sm\_89}, and Apple~M4 Metal), evaluating Hopper and Blackwell datacenter GPUs remains useful to characterize L2-residency and HBM-bandwidth sensitivity at larger caches.
 \end{itemize}
 
 % ==============================================================================
@@ -431,7 +471,7 @@ We follow that model by isolating commutative-ring algebraic proofs inside \text
 Dense matrix-state cloning makes wide speculative tree verification impractical for Gated DeltaNet hybrids on memory-constrained GPUs.
 Rank-One Ancestor State Logs eliminate per-node matrix cloning entirely by storing one immutable root state alongside compact $(\alpha_v, u_v, k_v)$ records, evaluating all node outputs and delta updates through a division-free ancestor-only Gram pass, reconstructing short convolutions via 32-bit parent pointers, and committing dense state writes strictly along the accepted branch.
 Lean~4.36.0 machine-checks the underlying algebra, reset invariance, write trace, short-convolution equivalence, and payload bounds with zero \texttt{sorry} and clean \texttt{leanchecker} replay.
-Cross-vendor 30-layer cold-memory benchmarks confirm 63.75$\times$--127.0$\times$ payload savings, end-to-end speedups over fused out-of-place cloning of 1.59$\times$--2.39$\times$ on RTX~3090 (250~W) and 1.84$\times$--2.97$\times$ on Apple~M4 Metal (zero swaps), live 512-node execution where full cloning overflows both 16~GB UMA and 24~GiB VRAM, and maximum FP32 errors of $8.77\times 10^{-8}$ and $8.93\times 10^{-8}$.
+Triple-silicon 30-layer cold-memory benchmarks confirm 63.75$\times$--127.0$\times$ payload savings, end-to-end speedups over fused out-of-place cloning of 1.59$\times$--2.39$\times$ on RTX~3090 (250~W), 1.84$\times$--2.97$\times$ on Apple~M4 Metal (zero swaps), and 2.69$\times$--5.84$\times$ on NVIDIA~L4 (\texttt{sm\_89}, 48~MiB L2), live 512-node execution where full cloning overflows both 16~GB UMA and 22--24~GiB VRAM, and maximum FP32 errors of $8.77\times 10^{-8}$ (RTX~3090, L4) and $8.93\times 10^{-8}$ (Apple~M4).
 
 \bibliographystyle{plain}
 \bibliography{references}

@@ -1,0 +1,468 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\emergencystretch=3em
+\setlength{\textfloatsep}{11pt plus 2pt minus 3pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{mtNavy}{HTML}{1B365D}
+\definecolor{mtTeal}{HTML}{0E7C7B}
+\definecolor{mtAmber}{HTML}{C97A10}
+\definecolor{mtRed}{HTML}{B83B3B}
+\definecolor{mtSlate}{HTML}{4A5568}
+\definecolor{mtLight}{HTML}{F4F6F9}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{Hessian-Weighted Active-Subspace Clustering and Sub-2-Bit \texttt{LOP3.LUT} Residual Coding for Mixture-of-Experts Compression}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026 (v1.1)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Routed Mixture-of-Experts (MoE) weights dominate memory in sparse language models, yet scalar quantization degrades rapidly below three bits per weight while unweighted low-rank factorization wastes capacity on low-energy activation directions.
+We formulate Hessian-Weighted Active-Subspace Clustering paired with sub-two-bit register-expanded \texttt{LOP3.LUT} vector residuals, stabilized via block-64 Fast Walsh--Hadamard rotations, damped LDLQ error feedback, and scale-invariant routed-output expert sensitivity.
+Lean~4.36.0 mechanizes the metric identities, clustering monotonicity, exact rational payload rates, and universal \texttt{0xE4} selector semantics (86 theorems, zero \texttt{sorry}, 11 rejected mutants).
+On all 40 native-activation Qwen4-35B-A3B BF16 layers (10,240 experts, 738 held-out tokens), eight-cluster coding at 2.404~bpw (9.01~GiB) reaches 5.494 perplexity---matching same-run BF16 (5.496) and outperforming group-128 INT4 (5.542) at 41.7\% less routed memory.
+Sub-two-bit coding achieves 5.669 at 1.904~bpw (replicated across two independent Blackwell runs) and 6.245 at 1.654~bpw, beating INT3 (6.276) while cutting routed memory by 47.1\%.
+Controlled ablations isolate why undamped LDLQ blows up on rank-deficient Gram matrices and how scale-invariant output sensitivity eliminates SwiGLU rescaling bias.
+Downstream task benchmarks and multi-row kernel tiling remain future work.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Sparsely-gated Mixture-of-Experts (MoE) architectures~\cite{shazeer2017outrageously,fedus2022switch} decouple total parameter capacity from per-token FLOPs, yet routed expert tensors dominate deployment memory.
+In a 40-layer hybrid MoE with 256 routed experts per layer, fused gate/up matrices of shape $1024 \times 2048$, and down matrices of shape $2048 \times 512$, the routed payload alone contains $32{,}212{,}254{,}720$ weights---occupying $60$~GiB in BF16 and $15.47$~GiB even under group-128 INT4 quantization.
+
+Two standard compression routes hit distinct walls below 2.5 bits per weight (bpw):
+\begin{enumerate}
+ \item \emph{Direct sub-3-bit quantization.} Post-training methods such as OPTQ/GPTQ~\cite{frantar2023gptq}, AWQ~\cite{lin2024awq}, OmniQuant~\cite{shao2024omniquant}, and SpQR~\cite{dettmers2023spqr} exploit activation salience, while vector/lattice coders like QuIP~\cite{chee2023quip}, QuIP\#~\cite{tseng2024quipsharp}, and AQLM~\cite{egiazarian2024aqlm} improve rate-distortion at the cost of shared-memory lookup tables or codebook pressure.
+ \item \emph{Unweighted low-rank factorization.} Classical truncated SVD~\cite{eckart1936approximation,golub2013matrix} minimizes Frobenius weight error $\|W - \hat{W}\|_F^2$, spending rank on isotropic weight variance rather than the high-energy activation subspace governing output error $\|(W - \hat{W}) X\|_F^2$~\cite{yuan2023asvd,wang2025svdllm}.
+\end{enumerate}
+
+Our key observation is that combining \emph{Hessian-weighted clustered subspaces} with \emph{register-only sub-2-bit vector residuals} separates smooth, high-energy expert structure from heavy-tailed residual detail.
+Within each MoE layer and matrix family, grouping similar experts into $K \in \{8, 16\}$ clusters assigns each group a compact FP16 rank-32 basis aligned to the activation second-moment Gram factor $H = L L^\top$.
+Because each expert stores only compact INT8 coefficients plus a nonlinear residual code $Q(W - S)$ decoded from packed 2-weight pairs via branch-free PTX \texttt{LOP3.LUT} logic, the exact 40-layer routed footprint drops below $2$~bpw at $K=8$ ($731/384 = 1.9036$~bpw, $7.14$~GiB) and stays at $2.4167$~bpw ($9.06$~GiB) at $K=16$.
+
+We make four contributions (building orthogonally on our companion Gated DeltaNet serving papers on speculative tree logs~\cite{paper13_rank1tree} and parallel prefill monoids~\cite{paper14_coarseshard}):
+\begin{itemize}
+ \item \emph{Hessian-weighted active-subspace and residual formulation (Section~\ref{sec:method}).} We decompose each routed expert into a cluster-shared whitened rank-32 basis plus a packed residual coded in two-weight pairs, proving exact Pythagorean error reduction under $H$-orthogonality and universal two-sided sensitivity monotonicity.
+ \item \emph{Register-expanded \texttt{LOP3.LUT} PTX decode (Section~\ref{sec:method}).} Using the PTX truth-table immediate \texttt{0xE4}, a single \texttt{LOP3.LUT} instruction extracts packed residual codes in registers without shared-memory lookup tables, compiling with zero spills and zero \texttt{LDL}/\texttt{STL} on Blackwell (\texttt{sm\_120}).
+ \item \emph{Mechanized Lean~4.36.0 verification (Section~\ref{sec:lean}).} Using only \texttt{Init} (zero Mathlib), we prove 86 theorems across 115 named declarations covering metric identities, clustering monotonicity, exact rational 40-layer bit rates, unbounded rank-one unweighted error lower bounds, and universal 32-bit \texttt{0xE4} vs.\ \texttt{0xCA} selector semantics, verified by \texttt{leanchecker -v} replay and 11 rejected isolated mutants.
+ \item \emph{Empirical pilots, causal ablations, and full 40-layer frontier (Sections~\ref{sec:eval}--\ref{sec:full40}).} After disclosing the interpolated covariance spectrum of our 3-layer pilot and Blackwell microbenchmark limits, we evaluate all 40 Qwen4-35B-A3B BF16 layers with native calibration activations across raw v1 baselines, a fixed-bitrate ($1.904$~bpw) causal ablation isolating Hadamard rotations, LDLQ damping, and two-sided expert sensitivity, and a scale-invariant frontier where $2.404$~bpw matches BF16 and beats INT4 while $1.654$~bpw beats INT3.
+\end{itemize}
+
+% ==============================================================================
+\section{Hessian-Weighted Active Subspaces and Residual Coding}
+\label{sec:method}
+% ==============================================================================
+
+\subsection{Output-Error Metric and Residual Decomposition}
+
+Let $W \in \mathbb{R}^{m \times n}$ be a routed expert projection matrix, and let $H = L L^\top \in \mathbb{R}^{n \times n}$ denote the (possibly singular) activation second-moment matrix for incoming activations $x$.
+For any approximation $\hat{W}$ with error $D = W - \hat{W}$, the expected squared output distortion equals:
+\begin{equation}
+ \mathcal{L}_H(W, \hat{W}) \;=\; \operatorname{tr}\!\bigl(D H D^\top\bigr) \;=\; \|D L\|_F^2.
+ \label{eq:hess_loss}
+\end{equation}
+Factoring $\hat{W}$ into a low-rank subspace component $S = W_{\mathrm{sub}}$ plus a nonlinear residual quantizer $Q$ applied strictly to $R = W - S$ yields $\hat{W} = S + Q(W - S)$, whose exact error matrix is:
+\begin{equation}
+ W - \hat{W} \;=\; (W - S) - Q(W - S).
+ \label{eq:exact_res}
+\end{equation}
+Notice that Equation~\eqref{eq:exact_res} holds for \emph{any} approximate subspace $S$ and \emph{any} nonlinear coder $Q$ (including scalar INT3/INT4 or Lloyd-optimal~\cite{lloyd1982least} two-weight vector codes).
+When $S = C V^\top$ satisfies the $H$-orthogonality condition $(W - S) H V = 0$, the Pythagorean identity decomposes the total distortion cleanly into residual energy plus quantization error without cross terms.
+
+\subsection{Clustered Shared Bases and Two-Sided Sensitivity}
+
+Using a single shared basis across all 256 routed experts in an MoE layer forces diverse specialists to share one rank-32 subspace.
+Instead, partitioning experts into $K \in \{8, 16\}$ clusters assigns each cluster $c$ its own basis $V_c \in \mathbb{R}^{n \times r}$ ($r=32$).
+At fixed rank $r$, every cluster can trivially replicate any shared basis $V_{\mathrm{glob}}$, so exact per-cluster minimization satisfies:
+\begin{equation}
+ \sum_{c=1}^{K} \min_{V_c} \sum_{e \in \mathcal{E}_c} \mathcal{L}_H\!\bigl(W_e, S_e(V_c)\bigr)
+ \;\le\;
+ \min_{V_{\mathrm{glob}}} \sum_{e=1}^{E} \mathcal{L}_H\!\bigl(W_e, S_e(V_{\mathrm{glob}})\bigr),
+\end{equation}
+with strict improvement whenever at least one cluster achieves strictly lower distortion than the global fit.
+
+Beyond input covariance $H_{\mathrm{in}}$, routed MoE down- and up-projections also experience varying output sensitivities across channels.
+Adding nonnegative diagonal output sensitivities $\Sigma_{\mathrm{out}}$ yields a two-sided additive metric across experts and layers; positive rescaling of output and input metrics preserves strict expert rankings, while zero factors collapse distinctions.
+
+\subsection{Exact 40-Layer Routed Payload Accounting}
+
+Each layer carries a fused $1024 \times 2048$ gate/up family and a $2048 \times 512$ down family across 256 experts, totaling $32{,}212{,}254{,}720$ routed weights over 40 layers ($1\text{ GiB} = 2^{30}\text{ B}$).
+The core representation stores FP16 rank-32 bases, INT8 projection coefficients, per-row FP16 coefficient scales, packed two-weight residual pairs (3 bits/pair for $1.5$~bpw or 4 bits/pair for $2.0$~bpw), and FP16 scales per 128 weights.
+Table~\ref{tab:payload} lists the exact rational bit rates and byte counts verified in Section~\ref{sec:lean}.
+
+\begin{table}[t]
+\centering
+\caption{Exact 40-layer routed MoE payload accounting across $32{,}212{,}254{,}720$ weights (256 experts/layer, $1\text{ GiB} = 2^{30}\text{ B}$). Counts cover the indicated routed payload only and exclude non-routed spine/vision weights, transport framing, alignment, and activation workspace.}
+\label{tab:payload}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Layout & Exact bpw & Exact Bytes & GiB \\
+\midrule
+BF16 baseline & $16$ & 64,424,509,440 & 60.000000 \\
+INT4 (group-128 scales) & $33/8 = 4.1250$ & 16,609,443,840 & 15.468750 \\
+INT3 (group-128 scales) & $25/8 = 3.1250$ & 12,582,912,000 & 11.718750 \\
+\textbf{$K=8$ core} & $\mathbf{731/384 = 1.9036}$ & \textbf{7,665,090,560} & \textbf{7.138672} \\
+$K=8$, 1 table / family & $249515/131072 = 1.9036$ & 7,665,100,800 & 7.138681 \\
+$K=8$, 1 table / cluster & $2994187/1572864 = 1.9036$ & 7,665,118,720 & 7.138698 \\
+\textbf{$K=16$ core} & $\mathbf{29/12 = 2.4167}$ & \textbf{9,730,785,280} & \textbf{9.062500} \\
+$K=16$, 1 table / family & $1900547/786432 = 2.4167$ & 9,730,800,640 & 9.062514 \\
+$K=16$, 1 table / cluster & $950281/393216 = 2.4167$ & 9,730,877,440 & 9.062586 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Even with one populated centroid table per cluster, $K=8$ remains strictly under $2$~bpw ($7.14$~GiB, $>8.4\times$ below BF16 and $>2.16\times$ below INT4), while $K=16$ stays below $9.07$~GiB.
+
+\subsection{Branch-Free \texttt{LOP3.LUT} Register Expansion}
+
+Decoding sub-2-bit packed two-weight residual pairs without lookup tables requires extracting bit fields cleanly inside ALU registers.
+NVIDIA's PTX \texttt{lop3.b32} instruction~\cite{nvidia_ptx_isa} evaluates any three-input bitwise Boolean function encoded by an 8-bit truth-table immediate indexed as $4a + 2b + c$ (with input masks \texttt{0xF0}, \texttt{0xCC}, and \texttt{0xAA}).
+Choosing immediate \texttt{0xE4} implements the multiplexer ``if $c$ then $a$ else $b$,'' so setting $b=0$ extracts masked residual code bits directly with zero branches and zero shared-memory bank conflicts.
+By contrast, the superficially similar immediate \texttt{0xCA} implements ``if $a$ then $b$ else $c$,'' which returns $c=7$ instead of $0$ on $(a, b, c) = (0, 0, 7)$, silently corrupting decoded residuals.
+Combining packed lanes via \texttt{0xA8} yields $(a \lor b) \land c$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_hessian_subspace_and_lop3.pdf}
+\caption{Hessian-weighted clustered active-subspace decomposition and branch-free \texttt{LOP3.LUT} residual decode (\texttt{0xE4} multiplexer immediate extracting masked two-weight residual codes in ALU registers with zero shared-memory lookup tables).}
+\label{fig:arch}
+\end{figure}
+
+% ==============================================================================
+\section{Mechanized Verification in Lean~4.36.0}
+\label{sec:lean}
+% ==============================================================================
+
+We formalize the metric algebra, clustering monotonicity, exact payload arithmetic, rank-one optimality lower bounds, and PTX \texttt{LOP3.LUT} semantics in Lean~4.36.0~\cite{demoura2021lean4} following proof-carrying systems practice~\cite{necula1997pcc}.
+The standalone module \texttt{HessianSubspaceMoE.lean} imports only \texttt{Init} (zero Mathlib and zero external packages), compiles under \texttt{lean -j1 -M1536} with exit code~0 and zero warnings, and replays cleanly under \texttt{leanchecker -v} with exit code~0.
+
+Excluding compiler-generated auxiliary declarations, the module contains 115 named declarations: 86 theorems, 28 definitions, and 1 abbreviation.
+All 115 declarations depend strictly on at most $\{\texttt{propext}, \texttt{Quot.sound}\}$---with zero \texttt{sorry}, zero \texttt{admit}, zero \texttt{Classical.choice}, zero custom axioms, and zero native decision procedures.
+Forty-five declarations (including 19 theorems) are completely axiom-free.
+Table~\ref{tab:lean_inventory} summarizes the eight theorem groups.
+
+\begin{table}[t]
+\centering
+\caption{Summary of the 86 machine-checked theorems (115 named declarations) in \texttt{HessianSubspaceMoE.lean} (Lean~4.36.0, \texttt{Init}-only, zero warnings, zero \texttt{sorry}, axiom union $\subseteq \{\texttt{propext}, \texttt{Quot.sound}\}$, \texttt{leanchecker -v} exit~0).}
+\label{tab:lean_inventory}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrp{8.8cm}@{}}
+\toprule
+Group & Theorems & Property Established \\
+\midrule
+Finite sums and matrix algebra & 12 & Rectangular finite sums, exchange, and linearity over \texttt{Lean.Grind.CommRing}. \\
+Metric and residual identities & 21 & Gram factor $\operatorname{tr}(DHD^\top)=\|DL\|_F^2$, exact $(W-S)-Q(W-S)$ residual, projection Pythagoras, and scaling laws. \\
+Ordered bounds & 11 & Nonnegative distortions, weak order, positive scaling preservation, and strict projection criterion. \\
+Clustering & 5 & Replicated shared-basis upper bound, monotone improvement, and strict gap criterion. \\
+PTX logic & 7 & Universal \texttt{BitVec 32} truth-table proofs for \texttt{0xE4}, \texttt{0xCA}, and \texttt{0xA8} immediates. \\
+Storage & 6 & Exact rational rates ($731/384$ and $29/12$~bpw), byte counts, and strict GiB bounds vs.\ BF16 and INT4. \\
+Rank-one bounds & 15 & Euclidean optimality on $\operatorname{diag}(s,1)$, unbounded relative weighted loss, and orthogonal expert rows. \\
+Adversarial negations & 9 & Formal disproofs of invalid transforms, wrong immediates, bad metrics, and strictness claims. \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\paragraph{Rank-one lower bound and negative controls.}
+A constructive rank-one theorem proves that every rank-one approximation to $\operatorname{diag}(s, 1)$ ($s \ge 1$) incurs at least one unit of unweighted squared error; keeping the first coordinate achieves that optimum yet loses \emph{all} weighted energy under $H = \operatorname{diag}(0, 1)$, whereas keeping the second coordinate incurs zero loss.
+A companion family with strictly positive diagonals exceeds every integer error ratio, explaining why unweighted SVD collapses on steep activation spectra.
+An isolated negative-control harness further injects 11 mutated false claims in separate Lean processes, requiring each to fail with a single refutation diagnostic (syntax, import, or resource failures cannot pass).
+All 11 mutants were rejected.
+
+\paragraph{Trusted computing base boundary.}
+The formal proof depends on the Lean~4.36.0 kernel, the \texttt{Init} environment, and the stated definitions.
+It does \emph{not} certify statistical generalization, heuristic clustering convergence, IEEE-754 rounding in GPU kernels, compiler PTX lowering (\texttt{nvcc}/\texttt{ptxas}), or physical opcode counts on silicon.
+
+% ==============================================================================
+\section{Three-Layer Pilot, 40-Layer Sensitivity, and Microbenchmark}
+\label{sec:eval}
+% ==============================================================================
+
+\subsection{Three-Layer Qwen4 BF16 Weight Pilot (Interpolated Spectrum Disclosure)}
+
+We evaluate layers 2, 19, and 37 of real Qwen4-35B-A3B BF16 routed expert weights (shape $[256, 512, 2048]$ per layer) on an NVIDIA RTX~PRO~6000 Blackwell Server Edition (\texttt{sm\_120}).
+\emph{Mandatory proxy disclosure:} the activation covariance labeled ``interpolated real spectrum'' below was obtained by interpolating singular values from a middle layer of \texttt{Qwen2.5-Coder-3B-Instruct} onto a diagonal weighting matrix applied to Qwen4 expert weights; clustering and direct quantization comparisons use a synthetic power-law diagonal proxy ($\alpha = 1.2$), with 32 sampled experts for clustering and 4 sampled experts for direct INT3/INT4/Vec2.
+These relative norm proxies validate the mechanism algebraically and motivate the full-40-layer native Qwen4 evaluation reserved in Section~\ref{sec:full40}.
+
+\begin{table}[t]
+\centering
+\caption{Three-layer Qwen4-35B-A3B BF16 pilot on Blackwell (\texttt{sm\_120}) reporting relative Hessian-weighted norm error (lower is better) and cosine similarity. Unweighted vs.\ Hessian-weighted rank-32 SVD uses the interpolated activation spectrum; clustered bases ($K=8,16$, 32 sampled experts) and direct quantizers (4 sampled experts) use the $\alpha=1.2$ power-law proxy. Note the concrete Layer~2 regression where $K=16$ ($0.06512$) slightly exceeds $K=8$ ($0.06317$).}
+\label{tab:pilot3}
+\small
+\begin{fittable}
+\begin{tabular}{@{}r|rrr|rr|rrrr@{}}
+\toprule
+Layer & Unwt. & Hess. & Cos & $K=8$ & $K=16$ & INT3 & Vec2 1.5b & Vec2 2.0b & INT4 \\
+\midrule
+2 & 0.91859 & \textbf{0.09390} & 0.99555 & \textbf{0.06317} & 0.06512 & 0.51486 & 0.45739 & 0.34393 & 0.23832 \\
+19 & 0.91227 & \textbf{0.09371} & 0.99559 & 0.06511 & \textbf{0.06373} & 0.41838 & 0.45277 & 0.34625 & 0.18286 \\
+37 & 0.90580 & \textbf{0.09029} & 0.99591 & 0.05841 & \textbf{0.05576} & 0.43962 & 0.46816 & 0.34819 & 0.19250 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Table~\ref{tab:pilot3} shows three clear diagnostic signals:
+\begin{enumerate}
+ \item \emph{An order-of-magnitude drop from Hessian weighting.} Aligning rank-32 bases to the activation spectrum reduces relative error from $0.90580$--$0.91859$ (unweighted) to $0.09029$--$0.09390$ (cosine $0.99555$--$0.99591$). Under steeper power-law spectra ($\alpha = 1.5$), error drops further to $0.02139$--$0.02351$ (cosine $0.99972$--$0.99977$).
+ \item \emph{Clustered subspaces vs.\ direct scalar quantization.} On the power-law proxy, clustered rank-32 residual fits reach $0.05576$--$0.06512$, roughly $3.0\times$--$3.8\times$ lower than row-scaled INT4 ($0.18286$--$0.23832$), while Layer~2 illustrates that increasing $K$ from 8 to 16 does not guarantee monotonic improvement under heuristic clustering ($0.06317 \to 0.06512$).
+ \item \emph{Two-weight residual coding beats INT3.} Direct 2.0-bpw Vec2 ($0.34393$--$0.34819$) outperforms row-scaled INT3 ($0.41838$--$0.51486$) across all three layers; 1.5-bpw Vec2 ($0.45277$--$0.46816$) trails INT3 slightly on layers 19 and 37 while beating it on layer~2.
+\end{enumerate}
+
+\subsection{Two-Sided Sensitivity Correlation Across All 40 Layers}
+
+We next compare two-sided output sensitivity rankings against input-only sensitivity rankings first on the 3-layer pilot (64 sampled experts per layer) and then across all 40 fused MoE layers ($10{,}240$ experts total).
+Table~\ref{tab:twosided} reports exact correlation and top-$k$ overlap fractions.
+
+\begin{table}[t]
+\centering
+\caption{Agreement between two-sided ($H_{\mathrm{out}}, H_{\mathrm{in}}$) and input-only expert sensitivity rankings on Qwen4-35B-A3B BF16 weights. The 3-layer pilot covers 64 experts per layer (weight energy with lognormal perturbation); the full-40-layer run covers all 10,240 experts.}
+\label{tab:twosided}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Scope & Experts & Pearson $r$ & Spearman $\rho$ & Top-10\% Overlap & Top-20\% Overlap \\
+\midrule
+Layer 2 pilot & 64 & 0.9821 & 0.9442 & 0.8333 & 0.9231 \\
+Layer 19 pilot & 64 & 0.9885 & 0.9899 & 0.6667 & 1.0000 \\
+Layer 37 pilot & 64 & 0.9984 & 0.9945 & 1.0000 & 1.0000 \\
+\midrule
+\textbf{Full 40 layers} & \textbf{10,240} & 0.4791 & \textbf{0.90941} & 0.7139 & 0.7803 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Across all 10,240 experts, rank ordering stays strongly aligned (Spearman $\rho = 0.90941$), while linear Pearson correlation drops to $0.4791$ due to heavy-tailed sensitivity magnitude dispersion across layers.
+Roughly $71.4\%$ of the top-$10\%$ and $78.0\%$ of the top-$20\%$ experts overlap between two-sided and input-only rankings, showing that output sensitivity still reorders roughly $28.6\%$ of the hottest top-$10\%$ experts when assigning mixed precision budgets.
+
+\subsection{Blackwell \texttt{sm\_120} \texttt{LOP3.LUT} Microbenchmark}
+
+Offline SASS auditing of our standalone register-expanded Vec2 CUDA kernel on Blackwell (\texttt{sm\_120}) confirms 233 \texttt{LOP3.LUT} instructions, zero \texttt{ptxas} spill bytes, zero \texttt{LDL}, zero \texttt{STL}, zero NaN/Inf values, and maximum absolute error $5.7220458984375 \times 10^{-5}$ against the FP16 reference (fixing an earlier selector bug).
+Table~\ref{tab:stageb} reports latency and bandwidth across both expert shapes and $M \in \{1, 4, 8, 16\}$.
+
+\begin{table}[t]
+\centering
+\caption{Standalone Blackwell (\texttt{sm\_120}) microbenchmark comparing FP16 cuBLAS, INT4 \texttt{dp4a}, and register-expanded \texttt{LOP3.LUT} Vec2 kernels (233 \texttt{LOP3.LUT} ops, 0 spills, 0 \texttt{LDL}/\texttt{STL}, max error $5.722 \times 10^{-5}$). Parenthetical disclosure: this Python/PyTorch harness recorded 57,344~B eager matmul scratch allocation (1,040,384~B end VRAM delta, 0~B disk leak).}
+\label{tab:stageb}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lr|rrrr|rr@{}}
+\toprule
+Shape & $M$ & FP16 cuBLAS & INT4 \texttt{dp4a} & Vec2 1.5b & Vec2 2.0b & Vec2 2.0b & Err 2.0b \\
+ & & (ms) & (ms) & (ms) & (ms) & (GB/s) & (max abs) \\
+\midrule
+\texttt{gate\_up\_2048x512} & 1 & 0.00589 & 0.00415 & 0.00619 & 0.00614 & 44.67 & 2.885e-05 \\
+\texttt{gate\_up\_2048x512} & 4 & 0.00998 & 0.00415 & 0.00824 & 0.00824 & 37.02 & 5.436e-05 \\
+\texttt{gate\_up\_2048x512} & 8 & 0.01026 & 0.00614 & 0.01437 & 0.01437 & 24.09 & 4.578e-05 \\
+\texttt{gate\_up\_2048x512} & 16 & 0.00981 & 0.00824 & 0.03070 & 0.03086 & 13.87 & 4.959e-05 \\
+\midrule
+\texttt{down\_512x2048} & 1 & 0.01136 & 0.00408 & \textbf{0.00415} & \textbf{0.00415} & 67.65 & 1.335e-05 \\
+\texttt{down\_512x2048} & 4 & 0.00753 & 0.00415 & 0.01024 & 0.01024 & 30.40 & 4.005e-05 \\
+\texttt{down\_512x2048} & 8 & 0.00752 & 0.00620 & 0.01437 & 0.01437 & 24.51 & 4.578e-05 \\
+\texttt{down\_512x2048} & 16 & 0.00748 & 0.01024 & 0.02471 & 0.02461 & 17.64 & 4.196e-05 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+At $M=1$ on \texttt{down\_512x2048}, both Vec2 kernels execute in $0.00415$~ms---$2.74\times$ faster than FP16 cuBLAS ($0.01136$~ms).
+However, neither Vec2 arm beat INT4 \texttt{dp4a} latency in any of the eight cells, and throughput degrades at larger $M \in \{8, 16\}$ because the initial register-expansion kernel launches uncoalesced single-token tiles.
+Moreover, the Blackwell harness reported a 57,344~B PyTorch eager matmul scratch allocation (1,040,384~B end VRAM delta, 0~B ephemeral disk leak; fixed in the standalone CUDA packaging), so its kernel release gate remained open pending tiled $M>1$ optimization and full-model evaluation.
+
+\section{Full 40-Layer Native-Activation Evaluation and Causal Frontier}
+\label{sec:full40}
+% ==============================================================================
+
+Because the three-layer pilot in Section~\ref{sec:eval} relied on an interpolated activation spectrum and proxy error norms, we evaluate all 40 Qwen4-35B-A3B BF16 MoE layers ($10{,}240$ routed experts, $32{,}212{,}254{,}720$ weights) on an NVIDIA RTX~PRO~6000 Blackwell Server Edition ($94.97$~GiB VRAM, $0$~NaN/Inf batches across every run) using native forward-pass calibration activations ($1{,}073$ tokens).
+All arms are evaluated under identical greedy evaluation across $738$ held-out tokens spanning code ($254$ tokens), JSON ($157$ tokens), math ($195$ tokens), and prose ($132$ tokens).
+We compare each arm strictly against its own same-run BF16, INT4, and INT3 baselines to prevent cross-run drift.
+
+\subsection{Initial Unrotated Baseline (No FWHT, LDLQ, or Mixed Tiers)}
+
+Our initial 40-layer evaluation ($73.8$~GiB peak VRAM, $513.77$~s wall time) tests clustered active-subspace residual coding with no Hadamard rotations, no LDLQ error feedback, and uniform per-expert residual bitrates.
+Table~\ref{tab:full40l} reports exact bitrates, routed slab sizes, overall perplexity, top-1 token agreement versus same-run BF16, and per-domain perplexities.
+
+\begin{table}[t]
+\centering
+\caption{Initial unrotated 40-layer Qwen4-35B-A3B BF16 native-activation evaluation on Blackwell ($10{,}240$ experts, $738$ held-out tokens, $0$~NaN/Inf, $73.8$~GiB peak VRAM). Neither clustered arm uses Hadamard/FWHT rotations, LDLQ error feedback, or mixed per-layer bit allocation. Basis-only diagnostics prove the low-bit vector residual is essential.}
+\label{tab:full40l}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrr|rrr|rrrr@{}}
+\toprule
+Arm & bpw & Slab (GiB) & PPL & $\Delta$PPL & Top-1 & Code & JSON & Math & Prose \\
+\midrule
+BF16 reference & 16.000 & 60.000 & 5.467 & +0.000 & 100.0\% & 1.634 & 7.194 & 4.995 & 46.043 \\
+INT4 (group-128) & 4.125 & 15.469 & 5.536 & +0.069 & 93.1\% & 1.633 & 7.032 & 5.290 & 46.689 \\
+\textbf{Clustered $K=16$ + 2.0b Vec2} & \textbf{2.417} & \textbf{9.062} & \textbf{5.958} & \textbf{+0.491} & 85.1\% & 1.733 & \textbf{7.328} & \textbf{5.465} & \textbf{56.969} \\
+INT3 (group-128) & 3.125 & 11.719 & 6.178 & +0.711 & 85.4\% & 1.684 & 8.122 & 5.601 & 62.872 \\
+\textbf{Clustered $K=8$ + 1.5b Vec2} & \textbf{1.904} & \textbf{7.139} & \textbf{7.009} & +1.542 & 78.2\% & 1.855 & 8.115 & 6.702 & 81.178 \\
+\midrule
+Basis-only $K=8$ (diag.) & 0.279 & 1.045 & 475.629 & +470.2 & 19.5\% & 151.472 & 201.057 & 903.670 & 4639.666 \\
+Basis-only $K=16$ (diag.) & 0.292 & 1.094 & 480.783 & +475.3 & 19.6\% & 159.035 & 201.441 & 916.814 & 4382.184 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Even before any rotation, error feedback, or mixed-precision allocation, $K=16 + 2.0\text{b Vec2}$ ($2.417$~bpw, $9.062$~GiB) beats group-128 INT3 ($3.125$~bpw, $11.719$~GiB) by $-0.220$~PPL while shrinking routed memory by $22.7\%$ ($-2.66$~GiB).
+By contrast, dropping the vector residual entirely (basis-only diagnostics at $0.279$--$0.292$~bpw) collapses perplexity to $475.6$--$480.8$ ($19.5\%$--$19.6\%$ top-1), confirming that the packed residual carries essential high-frequency expert detail.
+Profiling all $10{,}240$ experts from native activations further reveals the early/mid-layer sensitivity blindspot: input-only $H_{\mathrm{in}}$ peaks at layer~37 and assigns layers~0--24 only $0.0604$--$0.4199$ normalized energy, whereas proxy two-sided $H_{\mathrm{out}}$ peaks at layer~29 and stays elevated at $0.5457$--$0.7277$ ($1.72\times$--$9.78\times$ higher relative sensitivity; Pearson $r=0.4791$, Spearman $\rho=0.9094$, top-$10\%$ overlap $71.39\%$, top-$20\%$ overlap $78.03\%$).
+
+\subsection{Fixed-1.904-bpw Causal Ablation: FWHT64, Damped LDLQ, and $H_{\mathrm{out}}$}
+
+To isolate the causal contribution of each algorithmic component at an exact fixed memory budget ($K=8$, $1.9036$~bpw, $7.1387$~GiB routed slab), we evaluate three sequential Blackwell sweeps ($0$~NaN/Inf; peak VRAM $80.55$--$81.83$~GiB).
+Mixed-tier $1.904$-bpw configurations partition the $10{,}240$ experts identically into $2{,}560$ high ($2.0$~bpw residual), $5{,}120$ mid ($1.5$~bpw), and $2{,}560$ low ($1.0$~bpw), preserving an exact mean residual of $1.50$~bpw.
+Table~\ref{tab:ablation190} summarizes the causal progression.
+
+\begin{table}[t]
+\centering
+\caption{Fixed-bitrate causal ablation at exact $1.9036$~bpw ($7.1387$~GiB routed slab, $K=8$, $10{,}240$ experts, $0$~NaN/Inf). Each arm is listed with its same-run BF16 reference (Run~A: $5.4670$; Run~B: $5.4935$; Run~C: $5.4960$). ``L0--24 hi'' counts how many of the $2{,}560$ high-tier ($2.0\text{b}$) experts land in early/mid layers 0--24.}
+\label{tab:ablation190}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+Configuration ($1.9036$~bpw) & Run & PPL & $\Delta$ vs.\ prev. & Top-1 & L0--24 hi & Mechanism / Note \\
+\midrule
+Raw v1 (uniform $1.5\text{b}$, no FWHT) & A & 7.0085 & --- & 78.18\% & --- & Initial unrotated baseline \\
+Raw v1 (rerun, same-run ctrl.) & B & 6.7680 & --- & 75.20\% & --- & Run B unrotated control \\
++ FWHT64 block rotation & B & 6.5662 & $-0.2018$ & 81.84\% & --- & Suppresses coordinate outliers \\
++ LDLQ (damp $= 0.01$) & B & 7.1703 & $+0.6041$ & 79.27\% & --- & Rank-deficient $1073/2048$ Gram blowup \\
+FWHT64 + $H_{\mathrm{in}}$ mixed (no LDLQ) & C & 6.4252 & --- & 81.71\% & 121 & Under-protects layers 0--24 \\
+FWHT64 + proxy $H_{\mathrm{out}}$ (no LDLQ) & C & 6.1282 & $-0.2970$ & 83.20\% & 1,262 & $10.4\times$ shift into layers 0--24 \\
+\textbf{+ LDLQ (damp $= 0.50$, proxy $H_{\mathrm{out}}$)} & \textbf{C/D} & \textbf{5.6685} & \textbf{$-0.4597$} & \textbf{85.50\%} & \textbf{1,262} & Exact 4-decimal replication (C \& D) \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Four causal findings stand out from Table~\ref{tab:ablation190}:
+\begin{enumerate}
+ \item \emph{Block-64 FWHT helps immediately.} Applying block-64 Fast Walsh--Hadamard rotations drops perplexity by $-0.2018$ ($6.7680 \to 6.5662$) and lifts top-1 agreement from $75.20\%$ to $81.84\%$.
+ \item \emph{Undamped LDLQ explodes under rank deficiency.} With $1{,}073$ calibration tokens against an input dimension of $2{,}048$, the empirical Hessian Gram matrix is severely rank-deficient. Weak Cholesky damping ($\lambda = 0.01$) amplifies inverse error feedback and regresses perplexity by $+0.6041$ ($6.5662 \to 7.1703$, JSON $8.0395 \to 10.9573$). Raising damping to $\lambda = 0.50$ eliminates the blowup completely and yields a $-0.4597$ PPL gain ($6.1282 \to 5.6685$).
+ \item \emph{Two-sided $H_{\mathrm{out}}$ corrects the early-layer starvation.} Under input-only $H_{\mathrm{in}}$, only $121$ of the $2{,}560$ high-tier ($2.0\text{b}$) slots land in layers~0--24 (PPL $6.4252$). Switching strictly to proxy two-sided $H_{\mathrm{out}}$ shifts $1{,}262$ high-tier slots into layers~0--24 ($10.4\times$ increase; Run~B measured $118 \to 1{,}255$, PPL $6.7397 \to 6.0445$ under $\lambda=0.01$) and lowers LDLQ-free perplexity by $-0.2970$ to $6.1282$.
+ \item \emph{Scale-invariant routed-output sensitivity eliminates SwiGLU rescaling bias.} Proxy $H_{\mathrm{out}}$ multiplies output-channel norms by down-projection weight norms, making scores non-invariant under exact SwiGLU gauge rescaling $(c W_{\mathrm{up}}, W_{\mathrm{down}} / c)$. Scoring each expert directly by its true gated routed-output energy
+ \begin{equation}
+  s_e^{\mathrm{inv}} \;=\; \sum_{t} \bigl\|g_{t,e}\, W_{\mathrm{down},e}\bigl(\operatorname{SiLU}(W_{\mathrm{gate},e} x_t) \odot W_{\mathrm{up},e} x_t\bigr)\bigr\|_2^2
+  \label{eq:scaleinv_hout}
+ \end{equation}
+ is invariant to $(c W_{\mathrm{up}}, W_{\mathrm{down}} / c)$, places $592$ high-tier slots into layers~0--24 (vs.\ $121$ for $H_{\mathrm{in}}$ and $1{,}262$ for proxy $H_{\mathrm{out}}$), and diverges substantially from proxy $H_{\mathrm{out}}$ (top-$10\%$ overlap $55.27\%$, top-$25\%$ overlap $63.09\%$, Spearman $\rho = 0.5286$). At $1.904$~bpw it lowers prose perplexity substantially ($54.237 \to 50.478$); at $2.404$~bpw it unlocks the BF16-matching frontier reported next.
+\end{enumerate}
+
+\subsection{Full 40-Layer Matched Frontier (Damped LDLQ, $\lambda = 0.50$)}
+
+Table~\ref{tab:frontier} reports the complete eight-arm matched Blackwell frontier run ($80.55$~GiB peak VRAM, $769.09$~s total wall time, $0$~NaN/Inf), and Figure~\ref{fig:results} plots the resulting Pareto curve alongside the three normalized layer-sensitivity profiles.
+For the $1.6536$-bpw ($6.2012$~GiB) arm, experts split evenly into $5{,}120$ high ($1.5\text{b}$ residual, $2{,}980$ in layers~0--24) and $5{,}120$ low ($1.0\text{b}$ residual), giving a mean residual of $1.25$~bpw.
+Using $K=8$ instead of $K=16$ at a $2.0\text{b}$ residual trims basis overhead from $2.4167$ to $2.4037$~bpw ($9.0137$~GiB).
+
+\begin{table}[t]
+\centering
+\caption{Full 40-layer Qwen4-35B-A3B BF16 matched frontier on Blackwell (Run~D, $10{,}240$ experts, $738$ held-out tokens, $0$~NaN/Inf, $80.55$~GiB peak VRAM, $769.09$~s wall time). All Mih-5.0 v4 arms use $K$ clusters, rank-32 bases, FWHT64 rotations, and damped LDLQ ($\lambda=0.50$).}
+\label{tab:frontier}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrr|rrr|rrrr@{}}
+\toprule
+Arm (same-run matched) & bpw & Slab (GiB) & PPL & $\Delta$ vs.\ BF16 & Top-1 & Code & JSON & Math & Prose \\
+\midrule
+BF16 reference & 16.000 & 60.000 & 5.4960 & +0.0000 & 100.00\% & 1.6346 & 7.0488 & 5.0537 & 47.7188 \\
+INT4 (group-128) & 4.125 & 15.469 & 5.5416 & +0.0456 & 92.55\% & 1.6464 & 7.0831 & 5.2656 & 46.1225 \\
+INT3 (group-128) & 3.125 & 11.719 & 6.2761 & +0.7801 & 85.77\% & 1.6913 & 8.2636 & 5.5847 & 67.0277 \\
+\midrule
+\textbf{$K=8$, Scale-Inv $H_{\mathrm{out}}$} & \textbf{2.404} & \textbf{9.014} & \textbf{5.4943} & \textbf{$-0.0017$} & \textbf{89.30\%} & \textbf{1.6300} & \textbf{7.2422} & \textbf{4.9338} & \textbf{48.0547} \\
+$K=16$, Proxy $H_{\mathrm{out}}$ & 2.417 & 9.063 & 5.6765 & +0.1805 & 89.30\% & 1.6177 & 7.6522 & 4.8009 & 57.0642 \\
+\textbf{$K=8$, Proxy $H_{\mathrm{out}}$} & \textbf{1.904} & \textbf{7.139} & \textbf{5.6685} & \textbf{+0.1725} & \textbf{85.50\%} & \textbf{1.6221} & \textbf{7.4173} & \textbf{5.0499} & \textbf{54.2365} \\
+$K=8$, Scale-Inv $H_{\mathrm{out}}$ & 1.904 & 7.139 & 5.6986 & +0.2026 & 84.55\% & 1.6565 & 7.7871 & 5.0613 & 50.4777 \\
+\textbf{$K=8$, Proxy $H_{\mathrm{out}}$} & \textbf{1.654} & \textbf{6.201} & \textbf{6.2452} & \textbf{+0.7492} & \textbf{80.89\%} & 1.7338 & 8.3385 & \textbf{5.5274} & \textbf{62.4423} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_full40l_pareto_and_hout.pdf}
+\caption{Full 40-layer Qwen4-35B-A3B BF16 native-activation frontier across $10{,}240$ experts. Left: Pareto curve of held-out perplexity versus routed slab memory (log scale), showing the v4 frontier crossing both INT4 ($2.40$~bpw / $9.01$~GiB: $5.49$, matching BF16 $5.50$ at $-41.7\%$ vs.\ INT4) and INT3 ($1.90$~bpw / $7.14$~GiB: $5.67$, $-0.61$~PPL / $-39.1\%$; $1.65$~bpw / $6.20$~GiB: $6.25$, $-47.1\%$). Right: normalized input-only ($H_{\mathrm{in}}$), proxy two-sided ($H_{\mathrm{out}}$), and scale-invariant routed-output sensitivity across layers 0--39, shifting top-$25\%$ high-tier slots in layers~0--24 from $121$ ($H_{\mathrm{in}}$) to $1{,}262$ ($10.4\times$, proxy $H_{\mathrm{out}}$) and $592$ (scale-invariant $H_{\mathrm{out}}$; $\rho = 0.53$ vs.\ proxy $H_{\mathrm{out}}$).}
+\label{fig:results}
+\end{figure}
+
+Three headline conclusions emerge from Table~\ref{tab:frontier} and Figure~\ref{fig:results}:
+\begin{enumerate}
+ \item \emph{$2.404$~bpw matches BF16 and beats INT4.} With $K=8$, FWHT64, damped LDLQ ($\lambda=0.50$), and scale-invariant $H_{\mathrm{out}}$, the $9.014$-GiB routed slab ($6.66\times$ smaller than BF16, $-41.7\%$ smaller than INT4) achieves PPL $5.4943$---$0.0017$ below same-run BF16 ($5.4960$) and $0.0473$ below group-128 INT4 ($5.5416$), winning on code ($1.6300$ vs.\ $1.6464$) and math ($4.9338$ vs.\ $5.2656$) while keeping prose near BF16 ($48.0547$ vs.\ $47.7188$).
+ \item \emph{$1.904$~bpw beats INT3 by $-0.608$~PPL and replicates exactly.} Under proxy $H_{\mathrm{out}}$, $1.9036$~bpw ($7.139$~GiB, $8.40\times$ below BF16, $-39.1\%$ below INT3) achieves PPL $5.6685$ ($+0.1725$ over BF16, $-0.6076$ below INT3 $6.2761$, beating INT3 on all four domains and matching top-1 at $85.50\%$ vs.\ $85.77\%$). Two independent Blackwell runs (Runs~C and~D) reproduce this exact number to four decimal places ($5.6685$).
+ \item \emph{$1.654$~bpw beats INT3 at nearly half the memory.} At $6.201$~GiB ($9.68\times$ smaller than BF16, $-47.1\%$ smaller than INT3), $K=8$ reaches PPL $6.2452$---$0.0309$ below same-run INT3 ($6.2761$), outperforming INT3 on math ($5.5274$ vs.\ $5.5847$) and prose ($62.4423$ vs.\ $67.0277$) while trailing slightly on code ($1.7338$ vs.\ $1.6913$) and JSON ($8.3385$ vs.\ $8.2636$).
+\end{enumerate}
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+Post-training scalar quantization (OPTQ/GPTQ~\cite{frantar2023gptq}, AWQ~\cite{lin2024awq}, OmniQuant~\cite{shao2024omniquant}, SpQR~\cite{dettmers2023spqr}) exploits input activation second moments or outlier preservation to maintain quality down to 3--4 bits.
+Incoherence processing and vector/lattice codebooks (QuIP~\cite{chee2023quip}, QuIP\#~\cite{tseng2024quipsharp}, AQLM~\cite{egiazarian2024aqlm}) push further into the 2-bit regime via rotated weights and codebook lookup tables.
+Activation-aware low-rank compression (ASVD~\cite{yuan2023asvd}, SVD-LLM~\cite{wang2025svdllm}) demonstrates the importance of whitening weight matrices before truncation.
+Our contribution unifies cluster-shared whitened subspaces tailored to MoE expert groups with lookup-table-free \texttt{LOP3.LUT} two-weight residual decoding, backed by machine-checked Lean~4.36.0 proofs covering exact rational sub-2-bit storage and PTX truth-table semantics.
+
+% ==============================================================================
+\section{Limitations and Open Engineering Items}
+\label{sec:limits}
+% ==============================================================================
+
+\begin{itemize}
+ \item \emph{Perplexity scope vs.\ downstream runtime benchmarks.} Section~\ref{sec:full40} evaluates all 40 native-activation layers on 738 held-out perplexity and top-1 tokens across four domains. Full downstream public coding, QA, long-context, and vision evaluation on a compiled runtime binary remains future work.
+ \item \emph{Interpolated pilot spectrum vs.\ native 40-layer run.} Stage~A of the three-layer pilot (Section~\ref{sec:eval}) interpolated singular values from \texttt{Qwen2.5-Coder-3B-Instruct} onto Qwen4 weights; Section~\ref{sec:full40} supersedes that proxy with native Qwen4-35B-A3B forward-pass calibration activations.
+ \item \emph{Unbatched Vec2 kernel speed.} In the standalone Blackwell microbenchmark, \texttt{LOP3.LUT} Vec2 beat FP16 cuBLAS at $M=1$ (\texttt{down\_512x2048}, $2.74\times$) but trailed INT4 \texttt{dp4a} across all eight cells and slowed sharply at $M=8,16$. Register-tiled multi-row kernels and end-to-end fused inference integration remain open work.
+ \item \emph{Harness scratch allocation.} The Blackwell Python microbenchmark harness exhibited 57,344~B PyTorch eager matmul scratch allocation (1,040,384~B end delta; 0~B disk leak), distinct from the zero-spill SASS audit of the CUDA kernel itself.
+ \item \emph{Calibration sample size and LDLQ damping.} With $1{,}073$ calibration tokens against input dimension $2{,}048$, empirical Hessian Gram matrices are rank-deficient; weak damping ($\lambda=0.01$) degrades perplexity by $+0.6041$ under LDLQ. Although $\lambda=0.50$ eliminated the blowup across all tested arms, calibrating larger corpora or analytical shrinkage estimators remains worthwhile.
+ \item \emph{Heuristic clustering monotonicity.} Although Lean~4 certifies exact per-cluster optima never worsen upon splitting, Layer~2 empirically regressed slightly from $K=8$ ($0.06317$) to $K=16$ ($0.06512$) under heuristic clustering, and at $2.404$--$2.417$~bpw with damped LDLQ, $K=8$ with scale-invariant $H_{\mathrm{out}}$ ($5.4943$) outperformed $K=16$ with proxy $H_{\mathrm{out}}$ ($5.6765$).
+\end{itemize}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Hessian-weighted active-subspace clustering paired with register-expanded \texttt{LOP3.LUT} two-weight residuals brings routed MoE payloads below two bits per weight ($731/384 = 1.9036$~bpw, $7.14$~GiB across 40 layers at $K=8$) without lookup tables or branches.
+Lean~4.36.0 machine-checks the metric identities, residual decomposition, clustering monotonicity, exact rational payload bounds, rank-one lower bounds, and universal 32-bit \texttt{0xE4} PTX selector semantics (86 theorems, zero \texttt{sorry}, 11 rejected mutants).
+On all 40 native-activation Qwen4-35B-A3B BF16 layers ($10{,}240$ experts), combining block-64 FWHT rotations, damped LDLQ error feedback ($\lambda=0.50$), and scale-invariant routed-output sensitivity achieves $5.4943$ perplexity at $2.404$~bpw ($9.014$~GiB)---matching same-run BF16 ($5.4960$) and beating group-128 INT4 ($5.5416$) with $41.7\%$ less routed memory.
+At sub-2-bit rates, $1.904$~bpw ($7.139$~GiB) reaches $5.6685$ perplexity (replicated identically across two independent Blackwell runs, $-0.6076$ below INT3 at $-39.1\%$ size), and $1.654$~bpw ($6.201$~GiB) reaches $6.2452$ (beating INT3 $6.2761$ at $-47.1\%$ size).
+Controlled ablations isolate why undamped LDLQ blows up on rank-deficient Gram matrices and why scale-invariant output sensitivity resolves both input-only early-layer starvation and SwiGLU rescaling bias.
+Downstream public task evaluation on a compiled serving binary and register-tiled multi-row Vec2 kernels remain the primary next steps.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

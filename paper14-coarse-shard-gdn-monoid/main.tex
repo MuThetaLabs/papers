@@ -1,0 +1,496 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\emergencystretch=3em
+\setlength{\textfloatsep}{11pt plus 2pt minus 3pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\_}{\textunderscore\allowbreak}
+\newsavebox{\fittablebox}
+\newenvironment{fittable}{\begin{lrbox}{\fittablebox}}{\end{lrbox}\ifdim\wd\fittablebox>\textwidth\resizebox{\textwidth}{!}{\usebox{\fittablebox}}\else\usebox{\fittablebox}\fi}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{mtNavy}{HTML}{1B365D}
+\definecolor{mtTeal}{HTML}{0E7C7B}
+\definecolor{mtAmber}{HTML}{C97A10}
+\definecolor{mtRed}{HTML}{B83B3B}
+\definecolor{mtSlate}{HTML}{4A5568}
+\definecolor{mtLight}{HTML}{F4F6F9}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{Coarse-Shard Associative Monoids for Parallel and Editable Gated DeltaNet Prefill}
+\author{Marco P. Tenorio-Esparza\\
+MuTheta Lab\\
+\texttt{mtenorio@mutheta.dev}\\
+\texttt{https://github.com/MuThetaLabs}}
+\date{December 2026 (v1.1 --- Triple-Silicon Evaluation)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Linear-recurrent Gated DeltaNet layers keep constant decode memory, yet single-request prefill leaves streaming multiprocessors idle, blocks multi-GPU sequence parallelism, and forces full recomputation after suffix edits.
+Fine-grained chunkwise Blelloch prefix scans resolve the dependency mathematically, but materializing per-chunk matrix operators exhausts device memory (240~GiB across 30 layers at 262K tokens).
+We introduce Coarse-Shard Associative Monoids, partitioning a layer's prompt into a handful of shards summarized by right-linear affine pairs $(M_s, B_s)$ with a linear output decomposition $o_t(S_{\mathrm{in}}) = o_t(0) + S_{\mathrm{in}} \tilde{q}_t$.
+Mechanized in Lean~4.36.0 (63 theorems, zero \texttt{sorry}, nine rejected false claims), the formulation handles zero-decay resets without division, cuts operator storage to 4--16~MiB per layer (at least 512$\times$ below dense scans), and compiles with zero spills across three NVIDIA generations.
+Single-GPU eight-shard benchmarks reveal a monotonic SM-saturation crossover: 58-SM Ada~L4 stays below parity (0.74$\times$--0.81$\times$), 82-SM Ampere~RTX~3090 crosses to 1.20$\times$--1.28$\times$, and 188-SM Blackwell reaches 1.53$\times$--1.67$\times$, all matching final state to zero ULPs at two and four shards.
+Analytical multi-GPU projections and suffix-edit estimates indicate multi-fold gains across all three chips; hardware multi-GPU runs and cross-layer integration remain future work.
+\end{abstract}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+Hybrid sequence models that interleave Gated DeltaNet~\cite{yang2024deltanet,yang2025gateddeltanet} linear-recurrent blocks with sparse or full softmax attention achieve constant-size recurrent state during autoregressive decoding.
+In a representative 40-layer hybrid configuration with 30 recurrent layers, $H=32$ heads per layer, and head dimension $d=128$, the recurrent state consumes only 60~MiB in FP32 regardless of sequence length.
+
+That compact recurrence introduces three systems bottlenecks during long-context prefill at batch size one:
+\begin{enumerate}
+ \item \emph{Underutilized GPU compute.} With only $H=32$ independent heads, a naive sequential prefill launches 32 thread blocks per layer. That leaves 45\% of a 58-SM NVIDIA~L4, 61\% of an 82-SM NVIDIA RTX~3090, and 83\% of a 188-SM NVIDIA RTX~PRO~6000 Blackwell idle throughout the entire prompt scan.
+ \item \emph{Sequential dependency across devices.} Unlike softmax attention, where Ring Attention~\cite{liu2023ringattention} shards queries and streams key-value blocks across GPUs, a naive recurrent scan forces device $k{+}1$ to wait for the finished matrix state of device $k$.
+ \item \emph{Full recomputation on suffix edits.} Changing a prompt suffix after a cached prefix or revising a trailing tool call invalidates downstream states unless coarse intermediate summaries are retained.
+\end{enumerate}
+
+A classical remedy is a fine-grained parallel prefix scan (Blelloch scan)~\cite{blelloch1990prefix,harris2007parallel,martin2018parallelizing} over chunked state-transition matrices~\cite{smith2023s5,yang2024gla}.
+For Gated DeltaNet, however, each head state is a dense $d \times d$ matrix, so each transition operator $(M_c, B_c)$ stores two $128 \times 128$ matrices ($64$~KiB per head-chunk in FP16, or $2$~MiB per layer-chunk across 32 heads).
+At $T=262{,}144$ tokens with chunk size $C=64$, there are 4,096 chunks per layer---requiring 8~GiB per layer and 240~GiB across 30 layers purely for scan operators, exceeding consumer and workstation GPU memory.
+
+Our key insight is that a serving runtime does not need 4,096 fine-grained transition operators to saturate a GPU, shard across 2--8 devices, or isolate suffix edits.
+Grouping the sequence into $P \in \{2, 4, 8\}$ \emph{coarse shards} preserves the exact right-linear affine monoid structure within each Gated DeltaNet layer while storing only $2$~MiB per layer per shard in FP16 ($4$--$16$~MiB per layer total, $120$--$480$~MiB across 30 layers).
+Because the output at every token inside shard $s$ is strictly affine in that shard's incoming matrix state $S_{\mathrm{in}}$, each shard evaluates its zero-state outputs $o_t(0)$ and effective queries $\tilde{q}_t$ independently in parallel, combines boundaries with one tiny sequential prefix pass over $P$ pairs, and fixes up outputs with a single linear projection $S_{\mathrm{in}} \tilde{q}_t$.
+
+We make four contributions:
+\begin{itemize}
+ \item \emph{Coarse-shard right-linear affine monoid (Section~\ref{sec:method}).} We derive the exact shard composition law $(M_1, B_1) \circ (M_2, B_2) = (M_1 M_2, B_1 M_2 + B_2)$, the linear output decomposition enabling concurrent execution from zero state, and division-free absorbing handling of hard state resets ($\alpha_t = 0$).
+ \item \emph{Precision and associativity boundary analysis (Section~\ref{sec:precision}).} We prove exact associativity over commutative rings/fields, exhibit an explicit IEEE-754 FP32 round-to-nearest-even counterexample showing why arbitrary parenthesizations cannot guarantee bitwise equality, and scope composition strictly to within-layer Gated DeltaNet blocks.
+ \item \emph{Mechanized Lean~4.36.0 verification (Section~\ref{sec:lean}).} Using only \texttt{Init} (zero Mathlib), we prove 63 theorems across 102 named declarations covering exact affine step derivation, arbitrary partitions and ordered binary trees, reset absorption, cached indexed resume, complete ordered output reconstruction, exact byte/transfer accounting, a binary32 rounding witness, and eight adversarial counterexamples, backed by nine rejected false claims and \texttt{leanchecker -v} replay.
+ \item \emph{Zero-spill triple-silicon CUDA kernels (Section~\ref{sec:eval}).} Our CUDA kernels pass offline SASS verification with zero \texttt{ptxas} spill bytes and zero local loads or stores (\texttt{LDL}/\texttt{STL}) across Ada Lovelace (\texttt{sm\_89}), Ampere (\texttt{sm\_86}), and Blackwell (\texttt{sm\_120}).
+ \item \emph{Triple-silicon evaluation and monotonic SM-saturation law (Section~\ref{sec:eval}).} Across 58-SM, 82-SM, and 188-SM GPUs over $T \in [4\text{K}, 262\text{K}]$ and $P \in \{2, 4, 8\}$, we measure exact parity, expose the exact crossover between two-pass overhead (dominant on 58-SM L4) and SM-saturation gains (dominant on 82-SM Ampere and 188-SM Blackwell), and report analytical binary $24$~GiB/s multi-GPU projections and single-suffix-shard recomputation estimates.
+\end{itemize}
+
+% ==============================================================================
+\section{Background and Memory Bottleneck}
+\label{sec:background}
+% ==============================================================================
+
+\subsection{Gated DeltaNet State Transition}
+
+Linear attention~\cite{katharopoulos2020linear}, selective state-space models~\cite{gu2023mamba,dao2024mamba2}, and modern recurrent transformers~\cite{peng2023rwkv} maintain a fixed-size state across sequence length.
+Gated DeltaNet~\cite{yang2024deltanet,yang2025gateddeltanet} pairs a scalar decay gate $\alpha_t \in [0, 1]$ with a rank-one delta-rule update governed by step size $\beta_t \in \mathbb{R}$, key vector $k_t \in \mathbb{R}^d$, value vector $v_t \in \mathbb{R}^d$, and query vector $q_t \in \mathbb{R}^d$.
+For a single layer and head with state matrix $S_t \in \mathbb{R}^{d \times d}$ (stored as row-major state updated on the right):
+\begin{align}
+ S_t &= \alpha_t S_{t-1} + \beta_t \bigl(v_t - \alpha_t S_{t-1} k_t\bigr) k_t^\top
+      = S_{t-1} \underbrace{\bigl(\alpha_t (I - \beta_t k_t k_t^\top)\bigr)}_{\text{right factor } M_t}
+        + \underbrace{\beta_t v_t k_t^\top}_{\text{bias } B_t}, \label{eq:gdn_step} \\
+ o_t &= S_t q_t. \label{eq:gdn_out}
+\end{align}
+In matrix notation, when each row of $S_{t-1}$ represents an output channel, the key-projected delta term acts strictly from the right (or equivalently by transpose convention, from the left with $S_t^\top$).
+Letting $S_t = S_{t-1} M_t + B_t$ captures the exact per-token transition inside the affine endomorphism monoid $\mathcal{A}_d = \mathbb{R}^{d \times d} \times \mathbb{R}^{d \times d}$.
+
+\subsection{Why Fine-Grained Matrix Scans Exhaust Memory}
+
+Applying a classical Blelloch prefix scan~\cite{blelloch1990prefix} over chunked operators of chunk size $C=64$ across a sequence of length $T$ requires $K = T/C$ operator pairs $(M_c, B_c)$ per head and layer.
+In FP16 ($2$~bytes per element) at $d=128$, one matrix occupies $128^2 \times 2 = 32$~KiB, so one $(M_c, B_c)$ pair occupies $64$~KiB per head and $32 \times 64\text{~KiB} = 2$~MiB per layer.
+At $T=262{,}144$ tokens ($K=4{,}096$ chunks), storing the full operator array demands $4{,}096 \times 2\text{~MiB} = 8$~GiB per layer, or $240$~GiB across 30 recurrent layers---more than ten times the VRAM of an RTX~3090 and two and a half times a 96~GB workstation GPU.
+Coarse sharding eliminates this explosion by setting $P \ll K$ ($P \in \{2, 4, 8\}$), trading deep logarithmic tree reduction across thousands of operators for a compact constant-overhead boundary scan over $P$ shard summaries.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_coarse_shard_monoid.pdf}
+\caption{Coarse-shard affine monoid architecture and SM saturation across three NVIDIA generations (Ada~L4, 58~SMs; RTX~3090, 82~SMs; Blackwell, 188~SMs). Rather than materializing $4{,}096$ chunk operators ($240$~GiB across 30 layers in FP16 at $T=262{,}144$), each layer summarizes $P \in \{2,4,8\}$ contiguous shards as right-linear affine pairs $(M_s, B_s)$ ($4$--$16$~MiB per layer), executes local zero-state passes in parallel across $H \times P$ blocks, runs one tiny sequential prefix scan over $P$ boundaries, and applies a single linear output fix-up $o_t(0) + S_{\mathrm{in}}^{(s)} \tilde{q}_t$.}
+\label{fig:arch}
+\end{figure}
+
+% ==============================================================================
+\section{Coarse-Shard Associative Monoid Prefill}
+\label{sec:method}
+% ==============================================================================
+
+\subsection{Right-Linear Affine Monoid Composition}
+
+Partition the sequence $\{1, \dots, T\}$ into $P$ contiguous shards $\mathcal{I}_1, \dots, \mathcal{I}_P$, each of length $T_s = |\mathcal{I}_s| \approx T/P$.
+For any shard (or single token) represented by pair $(M, B) \in \mathcal{A}_d$, define its state action on an incoming matrix $S_{\mathrm{in}} \in \mathbb{R}^{d \times d}$ as $\Phi_{(M,B)}(S_{\mathrm{in}}) = S_{\mathrm{in}} M + B$.
+Composing two consecutive shards $(M_1, B_1)$ followed by $(M_2, B_2)$ gives:
+\begin{equation}
+ \Phi_{(M_2, B_2)}\!\bigl(\Phi_{(M_1, B_1)}(S_{\mathrm{in}})\bigr)
+ = (S_{\mathrm{in}} M_1 + B_1) M_2 + B_2
+ = S_{\mathrm{in}} (M_1 M_2) + (B_1 M_2 + B_2).
+\end{equation}
+This defines the binary composition operator $\circ$ and identity element $e$:
+\begin{equation}
+ (M_1, B_1) \circ (M_2, B_2) \;=\; (M_1 M_2,\; B_1 M_2 + B_2),
+ \qquad
+ e \;=\; (I_d,\; 0_d).
+ \label{eq:monoid_comp}
+\end{equation}
+Over any associative ring (and in particular over $\mathbb{R}$ and $\mathbb{Q}$), $(\mathcal{A}_d, \circ, e)$ forms a monoid: associativity follows directly from matrix multiplication associativity and distributivity:
+\begin{align}
+ \bigl((M_1, B_1) \circ (M_2, B_2)\bigr) \circ (M_3, B_3)
+ &= \bigl((M_1 M_2) M_3,\; (B_1 M_2 + B_2) M_3 + B_3\bigr) \nonumber \\
+ &= \bigl(M_1 (M_2 M_3),\; B_1 (M_2 M_3) + (B_2 M_3 + B_3)\bigr) \nonumber \\
+ &= (M_1, B_1) \circ \bigl((M_2, B_2) \circ (M_3, B_3)\bigr).
+\end{align}
+Notice the crucial difference from naive cumulative decay scaling: when a token executes a hard state reset ($\alpha_t = 0$), Equation~\eqref{eq:gdn_step} produces $M_t = 0_d$ and $B_t = \beta_t v_t k_t^\top$.
+Because $(M_1, B_1) \circ (0_d, B_t) = (0_d, B_t)$, the zero transition acts as an exact right-absorbing annihilator with \emph{zero division} and zero special-case branches.
+All earlier prefix history inside the shard (and any earlier shard state $S_{\mathrm{in}}$) is cleanly erased while preserving the current token's rank-one write $B_t$.
+
+\subsection{Linear Output Decomposition for Concurrent Execution}
+
+Knowing the boundary state $S_{\mathrm{in}}^{(s)}$ entering shard $s$ is insufficient if outputs $o_t$ for $t \in \mathcal{I}_s$ had to be recomputed from scratch after the boundary scan.
+Instead, let $(M_{s,\le t}, B_{s,\le t})$ denote the cumulative operator from the start of shard $s$ through token $t \in \mathcal{I}_s$.
+By Equation~\eqref{eq:gdn_out}, the true output at token $t$ splits linearly in $S_{\mathrm{in}}^{(s)}$:
+\begin{equation}
+ o_t\!\bigl(S_{\mathrm{in}}^{(s)}\bigr)
+ = \bigl(S_{\mathrm{in}}^{(s)} M_{s,\le t} + B_{s,\le t}\bigr) q_t
+ = \underbrace{B_{s,\le t}\, q_t}_{o_t(0)}
+   + S_{\mathrm{in}}^{(s)} \underbrace{\bigl(M_{s,\le t}\, q_t\bigr)}_{\tilde{q}_t}.
+ \label{eq:output_decomp}
+\end{equation}
+Both $o_t(0) \in \mathbb{R}^d$ (the zero-initial-state output) and $\tilde{q}_t \in \mathbb{R}^d$ (the transported effective query) depend \emph{exclusively} on tokens inside shard $s$.
+This yields a clean three-stage execution schedule for each layer:
+\begin{enumerate}
+ \item \emph{Concurrent shard pass (embarrassingly parallel across $H \times P$ blocks).} Each shard $s \in \{1, \dots, P\}$ runs from $S = 0_d$ and $M = I_d$, accumulating the shard summary $(M_s, B_s)$ alongside per-token $o_t(0)$ and $\tilde{q}_t$. Launching $H \times P$ independent thread blocks expands 32 blocks ($P=1$) to 256 blocks ($P=8$), saturating wide modern GPUs even at batch size one.
+ \item \emph{Tiny boundary prefix scan.} Given initial committed state $S_0$, compute the incoming state for every shard sequentially via $S_{\mathrm{in}}^{(1)} = S_0$ and $S_{\mathrm{in}}^{(s+1)} = S_{\mathrm{in}}^{(s)} M_s + B_s$ for $s = 1, \dots, P-1$. With $P \le 8$, this executes at most 7 matrix-multiply-add steps per head.
+ \item \emph{Linear output fix-up (embarrassingly parallel).} For every shard $s \ge 2$ and token $t \in \mathcal{I}_s$, finalize $o_t = o_t(0) + S_{\mathrm{in}}^{(s)} \tilde{q}_t$ using a single matrix-vector product against the immutable shard-entry matrix $S_{\mathrm{in}}^{(s)}$.
+\end{enumerate}
+
+\subsection{Operator Footprint and Edited-Suffix Reuse}
+
+Table~\ref{tab:memory} compares operator storage for FP16 coarse shards against a chunkwise Blelloch scan ($C=64$) across 30 layers ($H=32, d=128$).
+Storing only $P$ shard summaries uses $2P$~MiB per layer ($4$--$16$~MiB per layer, $120$--$480$~MiB across 30 layers), a $512\times$ to $2{,}048\times$ reduction below the $240$~GiB dense scan at $T=262{,}144$.
+Moreover, the entire 30-layer FP32 recurrent state snapshot ($60$~MiB, equal to one 30-layer FP16 shard summary pair) transfers in $2.44140625$~ms at binary $24$~GiB/s ($2.62144$~ms at decimal $24$~GB/s). All archived multi-GPU projections below use the binary $24$~GiB/s convention ($2.441$~ms per hop), keeping single-layer payload transfer at $2$~MiB.
+
+When a user edits a trailing prompt suffix starting at shard cut $k$ that leaves shards $0, \dots, k{-}1$ unchanged, looking up the valid pre-edit boundary state requires a single $O(1)$ indexed array read.
+The suffix shards $k, \dots, P{-}1$ still perform $O(T_{\mathrm{suffix}})$ recomputation (stage~1 on modified tokens, boundary propagation across the suffix, and stage~3 output correction).
+In the tables below, the edited-suffix column reports an \emph{analytical single-suffix-shard recomputation estimate} ($P \times$ measured single-GPU timing ratio relative to $P=1$), not an independent edit wall-clock timer.
+
+\begin{table}[t]
+\centering
+\caption{FP16 transition-operator memory footprint for 30 Gated DeltaNet layers ($H=32, d=128$, $1\text{ MiB} = 1{,}048{,}576\text{ B}$) at $T=262{,}144$ tokens. Reduction compares total 30-layer storage against a fine-grained $C=64$ Blelloch scan (4,096 chunks/layer).}
+\label{tab:memory}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Strategy & Operators / Layer & MiB / Layer & Total 30L Memory & Reduction vs.\ Blelloch \\
+\midrule
+Dense Blelloch ($C=64$) & 4,096 & 8,192.0 & 240.00~GiB & 1$\times$ \\
+\textbf{Coarse Shard $P=8$} & \textbf{8} & \textbf{16.0} & \textbf{480.0~MiB} & \textbf{512$\times$} \\
+\textbf{Coarse Shard $P=4$} & \textbf{4} & \textbf{8.0} & \textbf{240.0~MiB} & \textbf{1,024$\times$} \\
+\textbf{Coarse Shard $P=2$} & \textbf{2} & \textbf{4.0} & \textbf{120.0~MiB} & \textbf{2,048$\times$} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+% ==============================================================================
+\section{Precision, Associativity Limits, and Scope Boundaries}
+\label{sec:precision}
+% ==============================================================================
+
+A rigorous specification of associative parallel prefill must distinguish exact algebra over mathematical fields from finite-precision IEEE-754 arithmetic~\cite{goldberg1991floating,higham2002accuracy,ieee754_2019}.
+
+\paragraph{Exactness over $\mathbb{R}$ and $\mathbb{Q}$, non-associativity in FP32.}
+While Equation~\eqref{eq:monoid_comp} is strictly associative over $\mathbb{R}$, $\mathbb{Q}$, or any commutative ring, IEEE-754 binary32 addition is not associative.
+As a minimal concrete counterexample under round-to-nearest-even, set $a = 1.0$ (\texttt{0x3f800000}) and $b = 2^{-24} \approx 5.960 \times 10^{-8}$ (exact half-ULP of $1.0$).
+Left-associated evaluation yields $(a \oplus b) \oplus b = 1.0 \oplus b = 1.0$ (\texttt{0x3f800000}), because the even-significand tie rounds down to $1.0$.
+Right-associated evaluation yields $a \oplus (b \oplus b) = 1.0 \oplus 2^{-23} = 1.0000001192092896$ (\texttt{0x3f800001}), differing by $2^{-23} = 1\text{ ULP}$.
+Consequently, we never claim bitwise IEEE-754 equality across arbitrary parenthesizations or arbitrary shard counts $P$.
+Instead, Section~\ref{sec:eval} quantifies exact FP64 agreement on CPU ($\le 1.25 \times 10^{-16}$) alongside empirical FP32 error and ULP deviation on GPU silicon.
+
+\paragraph{Within-layer composition scope.}
+The monoid law in Equation~\eqref{eq:monoid_comp} applies strictly \emph{within} a single Gated DeltaNet layer across contiguous token shards.
+It does not compose across nonlinear MLP blocks, RMSNorm layers, SiLU gates, short convolutions, or interleaved softmax-attention layers.
+In a full 40-layer hybrid serving stack, tokens still flow layer by layer from layer $\ell$ to layer $\ell{+}1$; coarse sharding parallelizes each recurrent layer's sequence scan independently (with the $60$~MiB boundary handoff between devices once per layer if sequence-sharded across multiple GPUs).
+
+% ==============================================================================
+\section{Mechanized Verification in Lean~4.36.0}
+\label{sec:lean}
+% ==============================================================================
+
+To eliminate sign, multiplication-order, reset, boundary-indexing, and unit-confusion errors prior to deployment, we formalize the coarse-shard affine monoid in Lean~4.36.0~\cite{demoura2021lean4} following a proof-carrying systems methodology~\cite{necula1997pcc}.
+The standalone module \texttt{CoarseShardMonoid.lean} imports only \texttt{Init} (zero Mathlib and zero external packages) and generalizes all matrix and affine algebra over an arbitrary commutative ring using \texttt{Lean.Grind.CommRing}.
+
+\subsection{Theorem Inventory and Axiom Audit}
+
+Excluding compiler-generated auxiliary declarations, \texttt{CoarseShardMonoid.lean} contains 102 named source declarations: 63 theorems, 34 definitions, 2 abbreviations, 2 structures, and 1 inductive type.
+Compiling with \texttt{lean -j1 -M1536 -o CoarseShardMonoid.olean CoarseShardMonoid.lean} exited with code~0 and zero warnings; independent module replay via \texttt{leanchecker -v CoarseShardMonoid} exited with code~0.
+All 102 declarations depend strictly on at most $\{\texttt{propext}, \texttt{Quot.sound}\}$---with zero \texttt{sorry}, zero \texttt{admit}, zero \texttt{Classical.choice}, and zero custom axioms.
+Fifty-four declarations, including 16 theorems, are completely axiom-free.
+Table~\ref{tab:lean_inventory} summarizes the seven theorem groups.
+
+\begin{table}[t]
+\centering
+\caption{Summary of the 63 machine-checked theorems (102 named declarations) in \texttt{CoarseShardMonoid.lean} (Lean~4.36.0, \texttt{Init}-only, zero warnings, zero \texttt{sorry}, axiom union $\subseteq \{\texttt{propext}, \texttt{Quot.sound}\}$, \texttt{leanchecker -v} exit~0).}
+\label{tab:lean_inventory}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrlp{6.5cm}@{}}
+\toprule
+Group & Theorems & Key Declarations & Property Established \\
+\midrule
+Finite matrices & 18 & \texttt{mm\_assoc}, \texttt{mm\_distrib}, \texttt{mv\_mm} & Finite sums, identities, distributivity, and matrix/vector associativity for all dimensions $d$. \\
+Affine action & 10 & \texttt{step\_affine}, \texttt{compose\_assoc}, \texttt{reset\_absorbs} & Derives $M_t = \alpha_t (I - \beta_t k_t k_t^\top)$ and $B_t = \beta_t v_t k_t^\top$; proves monoid laws and absorbing $\alpha_t=0$ reset. \\
+Scan and editing & 13 & \texttt{boundary\_exact}, \texttt{up\_exact}, \texttt{down\_exact}, \texttt{edited\_suffix}, \texttt{indexed\_resume} & Arbitrary contiguous partitions, order-preserving binary trees, $O(1)$ indexed cache resume, and $O(T_{\mathrm{suffix}})$ recomputation scope. \\
+Outputs & 7 & \texttt{output\_decomposition}, \texttt{parallel\_prefill} & Local preparation of $(B_q, M_q)$ pairs and independent $S_{\mathrm{in}}(M_q)$ fix-up matching the full ordered output list (incl.\ nonzero $S_0$). \\
+Storage and transfer & 6 & \texttt{coarse\_storage}, \texttt{exact\_reductions}, \texttt{transfer\_time} & Exact $4Hd^2$-byte FP16 pair counts ($2$~MiB/layer), $512\times$--$2{,}048\times$ ratios vs.\ 240~GiB, and binary GiB/s vs.\ decimal GB/s times. \\
+Rounding witness & 1 & \texttt{half\_ulp\_witness} & Exact scaled-integer binary32 model over $[0,2]$ confirming $(1 \oplus 2^{-24}) \oplus 2^{-24} = \texttt{0x3f800000}$ vs.\ $1 \oplus (2^{-24} \oplus 2^{-24}) = \texttt{0x3f800001}$. \\
+Adversarial & 8 & \texttt{reject\_*}, \texttt{relu\_midpoint\_fails} & Formal disproofs of invalid shard swaps, omitted transport/fix-up, nonlinear ReLU composition, and FP32 regrouping. \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\subsection{Negative Controls and Trusted Computing Base}
+
+An isolated negative-control harness executes nine false equalities in separate Lean processes using \texttt{decide +kernel}, requiring each to fail with a single diagnostic proving the proposition false (syntax, import, or resource failures cannot pass).
+All nine mutated claims were rejected: swapping shard order, omitting innovation transport, omitting output correction, misplacing decay, assuming an affine ReLU midpoint across two identity layers, reassociating binary32 addition, rounding odd ties down, counting one matrix instead of two per pair, and confusing binary GiB/s with decimal GB/s transfer units.
+
+The trusted computing base comprises the Lean~4.36.0 kernel, the imported \texttt{Init} environment, and the module definitions.
+Crucially, the formal proof certifies exact algebra over commutative rings within a single Gated DeltaNet layer for fixed token factors and a scaled-integer rounding witness restricted to $[0,2]$; it does \emph{not} verify CUDA/PTX lowering (\texttt{nvcc}/\texttt{ptxas}), device cache or memory ordering, floating-point error bounds for GPU kernels, or downstream layer reconstruction across nonlinear activations.
+
+% ==============================================================================
+\section{Empirical Triple-Silicon Evaluation}
+\label{sec:eval}
+% ==============================================================================
+
+\subsection{Hardware, Kernels, and Measurement Protocol}
+
+We evaluate standalone 30-layer Gated DeltaNet kernels ($H=32$ heads, $d=128$, chunk size $C=64$) across three distinct NVIDIA GPU generations spanning a $3.24\times$ range in streaming multiprocessor (SM) count:
+\begin{itemize}
+ \item \emph{Ada Lovelace (\texttt{sm\_89}):} NVIDIA~L4 with 58 SMs (44.8\% idle at $P=1$, 32 active heads).
+ \item \emph{Ampere (\texttt{sm\_86}):} NVIDIA GeForce RTX~3090 with 82 SMs (61.0\% idle at $P=1$) under an enforced 250.00~W power limit.
+ \item \emph{Blackwell (\texttt{sm\_120}):} NVIDIA RTX~PRO~6000 Blackwell Server Edition with 188 SMs (83.0\% idle at $P=1$) and 96~GB VRAM.
+\end{itemize}
+Offline SASS auditing verified zero \texttt{ptxas} spill bytes, zero \texttt{LDL} local loads, and zero \texttt{STL} local stores across all three architectures (\texttt{sm\_89}, \texttt{sm\_86}, and \texttt{sm\_120}).
+All three runs recorded zero VRAM leak bytes, zero ephemeral disk leak bytes, and zero NaN/Inf values across all parity and scaling checks.
+All multi-GPU columns represent \emph{analytical projections} dividing the measured concurrent single-GPU shard work across 2 or 4 GPUs plus a binary $24$~GiB/s PCIe Gen4 boundary handoff cost ($2.441$~ms per hop for $60$~MiB across 30 layers; $2.62144$~ms at decimal $24$~GB/s); they are not multi-GPU hardware measurements.
+Likewise, edited-suffix speedups are \emph{analytical single-suffix-shard recomputation estimates} ($P \times$ measured single-GPU timing ratio relative to $P=1$) rather than independent edit wall-clock timers.
+
+\subsection{Exact Parity and Hard-Reset Verification ($T=4{,}096$)}
+
+Before measuring long-sequence scaling, we verify numerical parity between the serial $P=1$ baseline and the coarse-shard monoid for $P \in \{2, 4, 8\}$ at $T=4{,}096$, $H=32$, $d=128$, with an explicit hard reset ($\alpha_t = 0.0$) injected at token $t=1{,}500$.
+On CPU in FP64, all three shard counts agree with the serial reference to machine epsilon ($\max \mathrm{err}_S = 1.249 \times 10^{-16}$ at $P=2,8$ and $8.327 \times 10^{-17}$ at $P=4$; $\max \mathrm{err}_O \le 1.110 \times 10^{-16}$).
+Table~\ref{tab:parity} reports the GPU FP32 results on both architectures.
+
+\begin{table}[t]
+\centering
+\caption{Parity and single-GPU latency at $T=4{,}096$, $H=32$, $d=128$ with a hard reset ($\alpha_t=0.0$) at $t=1{,}500$. Baseline $P=1$ latency is 17.701~ms on NVIDIA~L4 (\texttt{sm\_89}, 58 SMs), 18.278~ms on RTX~3090 (\texttt{sm\_86}, 82 SMs), and 11.832~ms on RTX~PRO~6000 Blackwell (\texttt{sm\_120}, 188 SMs). Zero NaN/Inf and zero VRAM leak across all rows.}
+\label{tab:parity}
+\small
+\begin{fittable}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+GPU Architecture & $P$ & $\max \mathrm{err}_S$ & Max ULP ($S$) & $\max \mathrm{err}_O$ & $P=1$ (ms) & Monoid (ms) & 1-GPU Speedup \\
+\midrule
+NVIDIA~L4 (\texttt{sm\_89}) & 2 & \textbf{0.000e+00} & \textbf{0} & 6.706e-08 & 17.701 & 23.156 & 0.764$\times$ \\
+NVIDIA~L4 (\texttt{sm\_89}) & 4 & \textbf{0.000e+00} & \textbf{0} & 6.706e-08 & 17.701 & 22.087 & 0.801$\times$ \\
+NVIDIA~L4 (\texttt{sm\_89}) & 8 & 1.863e-09 & 2,048 & 6.706e-08 & 17.701 & 21.757 & 0.814$\times$ \\
+\midrule
+RTX~3090 (\texttt{sm\_86}) & 2 & \textbf{0.000e+00} & \textbf{0} & 6.706e-08 & 18.278 & 20.747 & 0.881$\times$ \\
+RTX~3090 (\texttt{sm\_86}) & 4 & \textbf{0.000e+00} & \textbf{0} & 6.706e-08 & 18.278 & 16.612 & 1.100$\times$ \\
+RTX~3090 (\texttt{sm\_86}) & 8 & 1.863e-09 & 2,048 & 6.706e-08 & 18.278 & \textbf{14.266} & \textbf{1.281$\times$} \\
+\midrule
+Blackwell (\texttt{sm\_120}) & 2 & \textbf{0.000e+00} & \textbf{0} & 6.706e-08 & 11.832 & 12.058 & 0.981$\times$ \\
+Blackwell (\texttt{sm\_120}) & 4 & \textbf{0.000e+00} & \textbf{0} & 6.706e-08 & 11.832 & 9.186 & 1.288$\times$ \\
+Blackwell (\texttt{sm\_120}) & 8 & 1.863e-09 & 2,048 & 6.706e-08 & 11.832 & \textbf{7.741} & \textbf{1.528$\times$} \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+Two facts emerge identically across all three silicon generations.
+First, in the archived $T=4{,}096$ parity suite, final state $S_T$ matches bitwise ($\max \mathrm{err}_S = 0.000\text{e+}00$, 0~ULP) at $P=2$ and $P=4$, and stays within $1.863 \times 10^{-9}$ ($2{,}048$~ULP) at $P=8$.
+Second, absolute output error never exceeds $6.706 \times 10^{-8}$ across any shard count or GPU.
+(The raw integer ULP count on $O$ reaches $28{,}049{,}408$ solely on near-zero output entries where $6.7 \times 10^{-8}$ crosses many tiny-exponent buckets; absolute magnitude remains at FP32 rounding precision.)
+More strikingly, Table~\ref{tab:parity} exposes a clean monotonic SM-saturation progression at $T=4{,}096, P=8$: on 58-SM Ada~L4 (only 44.8\% idle SMs), two-pass overhead keeps execution below parity ($0.814\times$); on 82-SM Ampere~RTX~3090 (61.0\% idle SMs), execution crosses above parity ($1.281\times$); and on 188-SM Blackwell (83.0\% idle SMs), speedup climbs to $1.528\times$.
+
+\subsection{Full 30-Layer Scaling Ladder ($T=16\text{K}$ to $262\text{K}$)}
+
+Tables~\ref{tab:ada_scale}, \ref{tab:ampere_scale}, and~\ref{tab:blackwell_scale} report complete concurrent single-GPU timings (scaled to 30 layers from timed layer subsets $l_{\mathrm{timed}} \in \{1, 2, 3\}$), single-GPU overhead or speedup relative to $P=1$, analytical 2-GPU and 4-GPU binary $24$~GiB/s projections, and analytical single-suffix-shard recomputation estimates.
+
+\begin{table}[t]
+\centering
+\caption{Full 30-layer concurrent shard scaling on NVIDIA~L4 (\texttt{sm\_89}, 58 SMs; scaled from $l_{\mathrm{timed}} \in \{1,2,3\}$ timed layers). Multi-GPU columns are analytical projections assuming binary $24$~GiB/s transfer ($2.441$~ms/hop for $60$~MiB across 30 layers; $2.62144$~ms at decimal $24$~GB/s). Edit Suffix reports an analytical single-suffix-shard recomputation estimate ($P \times$ measured 1-GPU ratio vs.\ $P=1$).}
+\label{tab:ada_scale}
+\small
+\begin{fittable}
+\begin{tabular}{@{}rrr|rrr|rr|rr|r@{}}
+\toprule
+$T$ & $P$ & Shard & 1-GPU & vs.\ $P=1$ & Overhead & 2-GPU proj & 2-GPU & 4-GPU proj & 4-GPU & Edit Suffix \\
+ & & (MiB/L) & (ms) & ($\times$) & (\%) & (ms) & ($\times$) & (ms) & ($\times$) & ($\times$) \\
+\midrule
+16,384 & 1 & 0.0 & 2,127.13 & 1.000 & +0.00 & 2,127.13 & 1.00 & 2,127.13 & 1.00 & 1.00 \\
+16,384 & 2 & 4.0 & 2,889.21 & 0.736 & +35.83 & 1,447.05 & 1.47 & 727.19 & 2.93 & 1.47 \\
+16,384 & 4 & 8.0 & 2,861.18 & 0.743 & +34.51 & 1,433.03 & 1.48 & 720.18 & 2.95 & 2.97 \\
+16,384 & 8 & 16.0 & 2,879.79 & 0.739 & +35.38 & 1,442.34 & 1.47 & 724.83 & 2.93 & 5.91 \\
+\midrule
+32,768 & 1 & 0.0 & 4,364.55 & 1.000 & +0.00 & 4,364.55 & 1.00 & 4,364.55 & 1.00 & 1.00 \\
+32,768 & 2 & 4.0 & 5,779.65 & 0.755 & +32.42 & 2,892.27 & 1.51 & 1,449.80 & 3.01 & 1.51 \\
+32,768 & 4 & 8.0 & 5,788.60 & 0.754 & +32.63 & 2,896.74 & 1.51 & 1,452.03 & 3.01 & 3.02 \\
+32,768 & 8 & 16.0 & 5,811.10 & 0.751 & +33.14 & 2,907.99 & 1.50 & 1,457.66 & 2.99 & \textbf{6.01} \\
+\midrule
+65,536 & 1 & 0.0 & 8,547.78 & 1.000 & +0.00 & 8,547.78 & 1.00 & 8,547.78 & 1.00 & 1.00 \\
+65,536 & 2 & 4.0 & 11,612.10 & 0.736 & +35.85 & 5,808.49 & 1.47 & 2,907.91 & 2.94 & 1.47 \\
+65,536 & 4 & 8.0 & 11,547.78 & 0.740 & +35.10 & 5,776.33 & 1.48 & 2,891.83 & 2.96 & 2.96 \\
+65,536 & 8 & 16.0 & 11,590.03 & 0.738 & +35.59 & 5,797.46 & 1.47 & 2,902.39 & 2.95 & 5.90 \\
+\midrule
+131,072 & 1 & 0.0 & 17,075.62 & 1.000 & +0.00 & 17,075.62 & 1.00 & 17,075.62 & 1.00 & 1.00 \\
+131,072 & 2 & 4.0 & 23,306.18 & 0.733 & +36.49 & 11,655.53 & 1.47 & 5,831.43 & 2.93 & 1.47 \\
+131,072 & 4 & 8.0 & 23,096.12 & 0.739 & +35.26 & 11,550.50 & 1.48 & 5,778.91 & 2.95 & 2.96 \\
+131,072 & 8 & 16.0 & 23,185.27 & 0.736 & +35.78 & 11,595.08 & 1.47 & 5,801.20 & 2.94 & 5.89 \\
+\midrule
+262,144 & 1 & 0.0 & 34,023.88 & 1.000 & +0.00 & 34,023.88 & 1.00 & 34,023.88 & 1.00 & 1.00 \\
+262,144 & 2 & 4.0 & 46,794.38 & 0.727 & +37.53 & 23,399.63 & 1.45 & 11,703.48 & 2.91 & 1.45 \\
+262,144 & 4 & 8.0 & 46,770.36 & 0.727 & +37.46 & 23,387.62 & 1.45 & 11,697.47 & 2.91 & 2.91 \\
+262,144 & 8 & 16.0 & 46,343.68 & 0.734 & +36.21 & 23,174.28 & 1.47 & 11,590.80 & 2.94 & 5.87 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Full 30-layer concurrent shard scaling on RTX~3090 (\texttt{sm\_86}, 82 SMs, 250.00~W; scaled from $l_{\mathrm{timed}} \in \{1,2,3\}$ timed layers). Negative overhead indicates single-GPU speedup over $P=1$. Multi-GPU columns are analytical projections assuming binary $24$~GiB/s transfer ($2.441$~ms/hop for $60$~MiB across 30 layers; $2.62144$~ms at decimal $24$~GB/s). Edit Suffix reports an analytical single-suffix-shard recomputation estimate ($P \times$ measured 1-GPU ratio vs.\ $P=1$), not an independent edit timer.}
+\label{tab:ampere_scale}
+\small
+\begin{fittable}
+\begin{tabular}{@{}rrr|rrr|rr|rr|r@{}}
+\toprule
+$T$ & $P$ & Shard & 1-GPU & vs.\ $P=1$ & Overhead & 2-GPU proj & 2-GPU & 4-GPU proj & 4-GPU & Edit Suffix \\
+ & & (MiB/L) & (ms) & ($\times$) & (\%) & (ms) & ($\times$) & (ms) & ($\times$) & ($\times$) \\
+\midrule
+16,384 & 1 & 0.0 & 2,163.88 & 1.000 & +0.00 & 2,163.88 & 1.00 & 2,163.88 & 1.00 & 1.00 \\
+16,384 & 2 & 4.0 & 2,778.66 & 0.779 & +28.41 & 1,391.77 & 1.55 & 699.55 & 3.09 & 1.56 \\
+16,384 & 4 & 8.0 & 2,419.93 & 0.894 & +11.83 & 1,212.41 & 1.78 & 609.86 & 3.55 & 3.58 \\
+16,384 & 8 & 16.0 & \textbf{1,807.23} & \textbf{1.197} & \textbf{-16.48} & \textbf{906.06} & \textbf{2.39} & \textbf{456.69} & \textbf{4.74} & \textbf{9.58} \\
+\midrule
+32,768 & 1 & 0.0 & 4,279.18 & 1.000 & +0.00 & 4,279.18 & 1.00 & 4,279.18 & 1.00 & 1.00 \\
+32,768 & 2 & 4.0 & 5,753.75 & 0.744 & +34.46 & 2,879.31 & 1.49 & 1,443.32 & 2.96 & 1.49 \\
+32,768 & 4 & 8.0 & 5,428.66 & 0.788 & +26.86 & 2,716.77 & 1.58 & 1,362.05 & 3.14 & 3.15 \\
+32,768 & 8 & 16.0 & 4,693.54 & 0.912 & +9.68 & 2,349.21 & 1.82 & 1,178.27 & 3.63 & 7.29 \\
+\midrule
+65,536 & 1 & 0.0 & 8,488.86 & 1.000 & +0.00 & 8,488.86 & 1.00 & 8,488.86 & 1.00 & 1.00 \\
+65,536 & 2 & 4.0 & 11,814.03 & 0.719 & +39.17 & 5,909.46 & 1.44 & 2,958.39 & 2.87 & 1.44 \\
+65,536 & 4 & 8.0 & 11,285.84 & 0.752 & +32.95 & 5,645.36 & 1.50 & 2,826.34 & 3.00 & 3.01 \\
+65,536 & 8 & 16.0 & 10,567.82 & 0.803 & +24.49 & 5,286.35 & 1.61 & 2,646.84 & 3.21 & 6.43 \\
+\midrule
+131,072 & 1 & 0.0 & 17,013.81 & 1.000 & +0.00 & 17,013.81 & 1.00 & 17,013.81 & 1.00 & 1.00 \\
+131,072 & 2 & 4.0 & 23,920.98 & 0.711 & +40.60 & 11,962.93 & 1.42 & 5,985.13 & 2.84 & 1.42 \\
+131,072 & 4 & 8.0 & 23,351.35 & 0.729 & +37.25 & 11,678.12 & 1.46 & 5,842.72 & 2.91 & 2.91 \\
+131,072 & 8 & 16.0 & 22,239.85 & 0.765 & +30.72 & 11,122.37 & 1.53 & 5,564.85 & 3.06 & 6.12 \\
+\midrule
+262,144 & 1 & 0.0 & 34,012.54 & 1.000 & +0.00 & 34,012.54 & 1.00 & 34,012.54 & 1.00 & 1.00 \\
+262,144 & 2 & 4.0 & 48,214.60 & 0.705 & +41.76 & 24,109.74 & 1.41 & 12,058.53 & 2.82 & 1.41 \\
+262,144 & 4 & 8.0 & 47,713.08 & 0.713 & +40.28 & 23,858.98 & 1.43 & 11,933.15 & 2.85 & 2.85 \\
+262,144 & 8 & 16.0 & 46,523.29 & 0.731 & +36.78 & 23,264.09 & 1.46 & 11,635.71 & 2.92 & 5.85 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Full 30-layer concurrent shard scaling on RTX~PRO~6000 Blackwell Server Edition (\texttt{sm\_120}, 188 SMs, 96~GB VRAM; scaled from $l_{\mathrm{timed}} \in \{1,2,3\}$ timed layers). Column conventions match Table~\ref{tab:ampere_scale}: multi-GPU columns assume binary $24$~GiB/s ($2.441$~ms/hop), and Edit Suffix is an analytical single-suffix-shard recomputation estimate ($P \times$ measured 1-GPU ratio).}
+\label{tab:blackwell_scale}
+\small
+\begin{fittable}
+\begin{tabular}{@{}rrr|rrr|rr|rr|r@{}}
+\toprule
+$T$ & $P$ & Shard & 1-GPU & vs.\ $P=1$ & Overhead & 2-GPU proj & 2-GPU & 4-GPU proj & 4-GPU & Edit Suffix \\
+ & & (MiB/L) & (ms) & ($\times$) & (\%) & (ms) & ($\times$) & (ms) & ($\times$) & ($\times$) \\
+\midrule
+16,384 & 1 & 0.0 & 1,416.17 & 1.000 & +0.00 & 1,416.17 & 1.00 & 1,416.17 & 1.00 & 1.00 \\
+16,384 & 2 & 4.0 & 1,716.73 & 0.825 & +21.22 & 860.81 & 1.65 & 434.07 & 3.26 & 1.65 \\
+16,384 & 4 & 8.0 & \textbf{1,245.58} & \textbf{1.137} & \textbf{-12.05} & 625.23 & 2.27 & 316.28 & 4.48 & 4.55 \\
+16,384 & 8 & 16.0 & \textbf{847.17} & \textbf{1.672} & \textbf{-40.18} & \textbf{426.03} & \textbf{3.32} & \textbf{216.68} & \textbf{6.54} & \textbf{13.37} \\
+\midrule
+32,768 & 1 & 0.0 & 2,831.46 & 1.000 & +0.00 & 2,831.46 & 1.00 & 2,831.46 & 1.00 & 1.00 \\
+32,768 & 2 & 4.0 & 3,662.26 & 0.773 & +29.34 & 1,833.57 & 1.54 & 920.45 & 3.08 & 1.55 \\
+32,768 & 4 & 8.0 & 3,161.20 & 0.896 & +11.65 & 1,583.04 & 1.79 & 795.18 & 3.56 & 3.58 \\
+32,768 & 8 & 16.0 & \textbf{2,214.19} & \textbf{1.279} & \textbf{-21.80} & \textbf{1,109.53} & \textbf{2.55} & \textbf{558.43} & \textbf{5.07} & \textbf{10.23} \\
+\midrule
+65,536 & 1 & 0.0 & 5,663.83 & 1.000 & +0.00 & 5,663.83 & 1.00 & 5,663.83 & 1.00 & 1.00 \\
+65,536 & 2 & 4.0 & 7,578.64 & 0.747 & +33.81 & 3,791.76 & 1.49 & 1,899.54 & 2.98 & 1.49 \\
+65,536 & 4 & 8.0 & 6,990.45 & 0.810 & +23.42 & 3,497.67 & 1.62 & 1,752.50 & 3.23 & 3.24 \\
+65,536 & 8 & 16.0 & 6,030.37 & 0.939 & +6.47 & 3,017.63 & 1.88 & 1,512.48 & 3.74 & 7.51 \\
+\midrule
+131,072 & 1 & 0.0 & 11,352.04 & 1.000 & +0.00 & 11,352.04 & 1.00 & 11,352.04 & 1.00 & 1.00 \\
+131,072 & 2 & 4.0 & 15,503.07 & 0.732 & +36.57 & 7,753.98 & 1.46 & 3,880.65 & 2.93 & 1.46 \\
+131,072 & 4 & 8.0 & 14,756.41 & 0.769 & +29.99 & 7,380.64 & 1.54 & 3,693.98 & 3.07 & 3.08 \\
+131,072 & 8 & 16.0 & 13,629.25 & 0.833 & +20.06 & 6,817.06 & 1.67 & 3,412.19 & 3.33 & 6.66 \\
+\midrule
+262,144 & 1 & 0.0 & 22,616.04 & 1.000 & +0.00 & 22,616.04 & 1.00 & 22,616.04 & 1.00 & 1.00 \\
+262,144 & 2 & 4.0 & 31,377.02 & 0.721 & +38.74 & 15,690.95 & 1.44 & 7,849.14 & 2.88 & 1.44 \\
+262,144 & 4 & 8.0 & 30,663.59 & 0.738 & +35.58 & 15,334.24 & 1.47 & 7,670.78 & 2.95 & 2.95 \\
+262,144 & 8 & 16.0 & 29,106.86 & 0.777 & +28.70 & 14,555.87 & 1.55 & 7,281.60 & 3.11 & 6.22 \\
+\bottomrule
+\end{tabular}
+\end{fittable}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_sm_saturation_and_scaling.pdf}
+\caption{Measured single-GPU concurrent shard speedup over $P=1$ and analytical multi-GPU / suffix-edit scaling across Ada~L4 (\texttt{sm\_89}, 58~SMs), RTX~3090 (\texttt{sm\_86}, 82~SMs, 250.00~W), and RTX~PRO~6000 Blackwell (\texttt{sm\_120}, 188~SMs, 96~GB). Concurrent $P=8$ execution reveals a monotonic SM-saturation crossover: 58-SM L4 stays below parity ($0.74\times$--$0.81\times$), 82-SM RTX~3090 crosses to $1.20\times$--$1.28\times$ ($T \le 16\text{K}$), and 188-SM Blackwell reaches $1.53\times$--$1.67\times$ ($1.28\times$ at $32\text{K}$).}
+\label{fig:scaling}
+\end{figure}
+
+Three patterns define the exact operating envelope of coarse-shard prefill across all three silicon generations:
+\begin{enumerate}
+ \item \emph{Monotonic SM-saturation crossover on one GPU.} At $T=16{,}384, P=8$ (256 concurrent thread blocks vs.\ 32 at $P=1$), single-GPU speedup increases monotonically with idle SM headroom: 58-SM Ada~L4 (44.8\% idle) incurs $+35.38\%$ overhead ($0.739\times$, $2{,}879.79$ vs.\ $2{,}127.13$~ms); 82-SM Ampere~RTX~3090 (61.0\% idle) drops latency by 16.48\% ($1.197\times$, $1{,}807.23$ vs.\ $2{,}163.88$~ms); and 188-SM Blackwell (83.0\% idle) cuts latency by 40.18\% ($1.672\times$, $847.17$ vs.\ $1{,}416.17$~ms), also winning at $T=32{,}768$ ($1.279\times$) and $T=16{,}384, P=4$ ($1.137\times$).
+ \item \emph{Two-pass overhead governs single-GPU long prompts.} Across every sequence length on 58-SM L4 ($+32.42\%$--$+37.53\%$) and at longer single-GPU sequences on wider chips ($T \ge 32\text{K}$ on Ampere, $T \ge 64\text{K}$ on Blackwell), maintaining $M$ and running stage~3 output fix-up outweighs single-GPU occupancy gains. A scheduler should therefore enable $P=8$ on a single GPU only for under-occupied prefills on wide chips or cached-suffix editing.
+ \item \emph{Multi-GPU scaling and suffix-edit reuse across all three tiers.} Analytical 4-GPU projections ($60$~MiB/30L at binary $24$~GiB/s) reach $2.91\times$--$3.01\times$ on L4 ($P=2$--$8$), $2.82\times$--$4.74\times$ on RTX~3090, and $2.88\times$--$6.54\times$ on Blackwell. Analytical single-suffix-shard estimates reach $5.87\times$--$6.01\times$ (L4), $5.85\times$--$9.58\times$ (RTX~3090), and $6.22\times$--$13.37\times$ (Blackwell).
+\end{enumerate}
+
+% ==============================================================================
+\section{Related Work}
+\label{sec:related}
+% ==============================================================================
+
+\paragraph{Parallel scans and linear recurrence.}
+Blelloch~\cite{blelloch1990prefix} and Harris et al.~\cite{harris2007parallel} established work-efficient parallel prefix scans for associative operators on vector and GPU architectures.
+Martin and Cundy~\cite{martin2018parallelizing} and S5~\cite{smith2023s5} applied associative scans to linear diagonal or low-dimensional recurrent neural networks.
+DeltaNet~\cite{yang2024deltanet}, Gated Linear Attention~\cite{yang2024gla}, and Gated DeltaNet~\cite{yang2025gateddeltanet} parallelize training via chunkwise WY representations inside sequences; our work addresses the complementary \emph{inference prefill} problem at batch size one, where coarse shard summaries eliminate the 240~GiB dense operator cost while enabling SM saturation and suffix-edit reuse.
+
+\paragraph{Sequence parallelism and speculative trees.}
+Ring Attention~\cite{liu2023ringattention} shards long softmax-attention contexts across multiple GPUs; coarse-shard affine monoids provide the analogous mechanism for matrix-state linear-recurrent layers without materializing per-token snapshots.
+Orthogonally, Rank-One Ancestor State Logs~\cite{paper13_rank1tree} eliminate matrix cloning during \emph{decode-time speculative tree verification} via division-free backward ancestor walks.
+Together, coarse-shard monoids (prefill) and rank-one ancestor logs (tree decode) remove dense matrix-state serialization across both phases of hybrid Gated DeltaNet serving.
+
+% ==============================================================================
+\section{Limitations and Future Work}
+\label{sec:limits}
+% ==============================================================================
+
+\begin{itemize}
+ \item \emph{Single-GPU slowdown below the SM-saturation crossover or at extreme length.} Because stage~1 tracks $M$ alongside $B$ and stage~3 performs an extra per-token matrix-vector fix-up, single-GPU execution stays slower than $P=1$ on narrower 58-SM Ada~L4 ($+32\%$--$+38\%$ overhead across all tested lengths) and once $T \ge 32\text{K}$ on Ampere or $T \ge 64\text{K}$ on Blackwell. Fusing stage~1 and replacing dense $M$ updates with low-rank WY summaries inside shards is a natural optimization.
+ \item \emph{Analytical multi-GPU and edit-suffix estimates.} Our 2-GPU and 4-GPU latencies divide measured single-GPU shard work and add a binary $24$~GiB/s estimate ($2.441$~ms/hop; $2.62144$~ms at decimal $24$~GB/s) for 60~MiB across 30 layers, and the edited-suffix column reports $P \times$ measured single-GPU ratio rather than an independent edit timer. Actual multi-GPU NCCL/NVLink execution and standalone suffix-edit wall timers remain to be measured on hardware.
+ \item \emph{Standalone recurrent kernels.} Timings cover Gated DeltaNet recurrent layers in isolation rather than end-to-end 40-layer hybrid serving with MLP, RMSNorm, short convolution, and sparse-attention layers. Cross-layer integration and end-to-end TTFT validation remain future work.
+ \item \emph{Floating-point lowering gap.} Algebraic associativity holds over exact fields, not IEEE-754 binary32. Formal worst-case rounding-error bounds across arbitrary decay schedules and shard counts $P$ remain open~\cite{higham2002accuracy}.
+\end{itemize}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+Coarse-shard right-linear affine monoids resolve the batch-one prefill underutilization, sequence-sharding, and suffix-edit bottlenecks of Gated DeltaNet without triggering the 240~GiB memory explosion of fine-grained matrix Blelloch scans.
+Mechanized in Lean~4.36.0 (63 theorems, 102 named declarations, \texttt{Init}-only, zero \texttt{sorry}, nine rejected false claims), the formulation summarizes each layer into $P \in \{2, 4, 8\}$ shards using $4$--$16$~MiB per layer in FP16 ($512\times$--$2{,}048\times$ smaller than $C=64$ dense scans at 262K tokens), handles hard resets ($\alpha_t = 0$) as exact absorbing annihilators without division, and passes zero-spill SASS audits across Ada Lovelace (\texttt{sm\_89}), Ampere (\texttt{sm\_86}), and Blackwell (\texttt{sm\_120}).
+Measured on single GPUs, archived parity tests at $T=4{,}096$ confirm 0-ULP final-state agreement at $P \in \{2,4\}$ ($1.863 \times 10^{-9}$ / $2{,}048$~ULP at $P=8$) and $6.706 \times 10^{-8}$ maximum output error on all three chips, while revealing a monotonic SM-saturation crossover at $P=8$: 58-SM L4 stays at $0.74\times$--$0.81\times$, 82-SM RTX~3090 reaches $1.20\times$--$1.28\times$, and 188-SM Blackwell reaches $1.53\times$--$1.67\times$, alongside analytical 4-GPU projections up to $6.54\times$ and analytical single-suffix-shard reuse estimates up to $13.37\times$.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
